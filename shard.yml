@@ -1,0 +1,10 @@
+name: garnet-scene
+version: 0.1.0
+crystal: ">= 1.19.1"
+license: MIT
+description: Backend-neutral ECS scene extraction and mixed drawing composition
+dependencies:
+  garnet-ecs:
+    path: ../ecs
+  garnet-graphics:
+    path: ../graphics

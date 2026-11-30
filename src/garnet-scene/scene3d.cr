@@ -1,0 +1,631 @@
+class Garnet::Scene
+  module Components
+    # Projection settings for a 3D camera entity. Place the entity with
+    # `Transform3D`; the camera looks down its local -Z axis with +Y up.
+    #
+    # ```
+    # camera = world.spawn(Camera3D.perspective(1.0),
+    #   Transform3D.look_at(Vec3.new(0, 4, 10), Vec3.new(0, 0, 0)))
+    # ```
+    struct Camera3D < Garnet::Component
+      getter? orthographic : Bool
+      getter near : Float32, far : Float32
+      getter vertical : Float32
+
+      private def initialize(@orthographic, @vertical, @near, @far)
+        projection(1_f32)
+      end
+
+      # Orthographic projection showing *height* world units vertically.
+      def self.orthographic(height : Number, near : Number = 0.1, far : Number = 100) : self
+        new(true, height.to_f32, near.to_f32, far.to_f32)
+      end
+
+      # Perspective projection with a vertical field of view of *fov_y* radians.
+      def self.perspective(fov_y : Number, near : Number = 0.1, far : Number = 100) : self
+        new(false, fov_y.to_f32, near.to_f32, far.to_f32)
+      end
+
+      def projection(aspect : Float32) : Garnet::Math::Mat4
+        if orthographic?
+          Garnet::Math::Mat4.orthographic(vertical * aspect, vertical, near, far)
+        else
+          Garnet::Math::Mat4.perspective(vertical, aspect, near, far)
+        end
+      end
+    end
+
+    struct MeshDrawable3D < Garnet::Component
+      getter mesh : G::Mesh3D
+      getter material : G::Material3D
+
+      def initialize(@mesh, @material = G::Material3D.new)
+      end
+    end
+
+    # Capture local X-right, Y-down scene contents onto a world-space plane.
+    struct Plane2D < Garnet::Component
+      getter target : G::RenderTarget
+      getter width : Float32, height : Float32
+      getter material : G::Material3D
+
+      def initialize(@target, @width, @height, @material = G::Material3D.new(unlit: true, alpha: :blend))
+        unless {width, height}.all? { |value| value.finite? && value > 0 } && !material.texture
+          raise ArgumentError.new("Expected positive plane dimensions and a material without a texture")
+        end
+      end
+    end
+
+    struct View3D < Garnet::Component
+      getter source : Entity, camera : Entity, target : G::RenderTarget, clear : Garnet::Color
+
+      def initialize(@source, @camera, @target, @clear = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32))
+      end
+    end
+
+    # A model pose or procedural group contributes local draws through the same hierarchy.
+    struct Drawables3D < Garnet::Component
+      @draws : Array(G::Draw3D)
+
+      def initialize(draws : Enumerable(G::Draw3D))
+        @draws = draws.to_a.dup
+      end
+
+      # Takes *draws* without copying it, for a caller that builds a fresh
+      # array each frame and never touches it again.
+      def self.adopt(draws : Array(G::Draw3D)) : self
+        new(draws, adopt: true)
+      end
+
+      protected def initialize(@draws : Array(G::Draw3D), *, adopt : Bool)
+      end
+
+      def each(& : G::Draw3D ->) : Nil
+        @draws.each { |draw| yield draw }
+      end
+
+      def size : Int32
+        @draws.size
+      end
+    end
+
+    # Face the camera, optionally keeping local Y vertical.
+    struct Billboard3D < Garnet::Component
+      getter? upright : Bool
+
+      def initialize(@upright = false)
+      end
+    end
+
+    struct Light3D < Garnet::Component
+      getter light : G::Light3D
+
+      def initialize(@light)
+      end
+    end
+
+    struct Environment3D < Garnet::Component
+      getter environment : G::Environment3D
+
+      def initialize(@environment)
+      end
+    end
+
+    struct ShadowView3D < Garnet::Component
+      getter camera : Entity, target : G::RenderTarget
+      getter bias : Float32, strength : Float32
+      getter? filtered : Bool
+
+      def initialize(@camera, @target, @bias = 0.0015_f32, @strength = 1_f32, *, @filtered = false)
+      end
+    end
+
+    struct PointShadow3D < Garnet::Component
+      getter light : Entity, resolution : Int32
+      getter near : Float32, bias : Float32, strength : Float32
+
+      def initialize(@light, @resolution : Int32, @near = 0.05_f32, @bias = 0.0004_f32, @strength = 1_f32)
+      end
+    end
+
+    record ShadowCaster3D, light_index : Int32, view : ShadowView3D | PointShadow3D
+
+    struct Shadows3D < Garnet::Component
+      def initialize(casters : Enumerable(ShadowCaster3D))
+        @casters = casters.to_a.dup
+      end
+
+      def casters : Array(ShadowCaster3D)
+        @casters.dup
+      end
+    end
+
+    struct Highlight3D < Garnet::Component
+    end
+
+    # Placed on an extraction root, groups opaque draws (and shadow casters)
+    # by material and mesh so backends can instance repeated geometry. Draw
+    # order between different materials or meshes may change, so coplanar
+    # opaque surfaces should be offset rather than relying on submission order.
+    struct GroupedDraws3D < Garnet::Component
+    end
+
+    struct Outline3D < Garnet::Component
+      getter style : G::Outline3D
+
+      def initialize(@style)
+      end
+    end
+
+    # Cascaded directional shadow maps fitted to the active 3D camera frustum.
+    # When *towards_light* is `nil`, uses the first directional light in the
+    # scene's `Environment3D`.
+    struct CascadedShadow3D < Garnet::Component
+      getter towards_light : Garnet::Math::Vec3?
+      getter resolution : Int32
+      getter cascades : Int32
+      getter lambda : Float32
+      getter max_distance : Float32
+      getter bias : Float32
+      getter strength : Float32
+      getter? filtered : Bool
+      getter blend : Float32
+      getter depth_padding : Float32
+
+      def initialize(@towards_light = nil, @resolution : Int32 = 1024, @cascades : Int32 = 3,
+                     lambda : Number = 0.65_f32, max_distance : Number = 60_f32,
+                     bias : Number = 0.0015_f32, strength : Number = 1_f32,
+                     @filtered : Bool = true, blend : Number = 0.15_f32,
+                     depth_padding : Number = 20_f32)
+        @lambda = lambda.to_f32
+        @max_distance = max_distance.to_f32
+        @bias = bias.to_f32
+        @strength = strength.to_f32
+        @blend = blend.to_f32
+        @depth_padding = depth_padding.to_f32
+      end
+    end
+
+    # Screen-space horizon ambient occlusion (GTAO) attached to a 3D scene root.
+    struct SSAO3D < Garnet::Component
+      getter settings : G::SSAO3D
+
+      def initialize(@settings = G::SSAO3D.new)
+      end
+    end
+
+    # Screen-space contour and crease ink lines attached to a 3D scene root.
+    struct Edges3D < Garnet::Component
+      getter style : G::Edges3D
+
+      def initialize(@style = G::Edges3D.new)
+      end
+    end
+
+    # Planar reflection plane configuration (e.g. horizontal water at `y`).
+    struct PlanarReflection3D < Garnet::Component
+      getter plane : G::ClipPlane3D
+      getter width : Int32, height : Int32
+      getter clear : Garnet::Color?
+
+      def initialize(@plane, @width : Int32 = 512, @height : Int32 = 288, @clear = nil)
+      end
+    end
+
+    # Camera-space Depth of Field parameters evaluated against the 3D scene's depth pass.
+    record DepthOfFieldConfig, focus_distance : Float32 = 12_f32, focus_range : Float32 = 4_f32,
+      near_radius : Float32 = 4_f32, far_radius : Float32 = 6_f32
+
+    # Optional 3D material & shading overrides for an entity carrying a 2D
+    # `Graphics::Components::Sprite` in a 3D scene (e.g. lit, shadow-casting
+    # HD-2D cutout characters with optional slight X-tilt).
+    struct Sprite3DStyle < Garnet::Component
+      getter? lit : Bool
+      getter alpha : G::Alpha3D
+      getter cutoff : Float32
+      getter? casts_shadow : Bool
+      getter? double_sided : Bool
+      getter sampler : G::Sampler3D
+      getter program : G::Fragment3D?
+      getter parameters : StaticArray(Float32, 4)
+      getter tilt_x : Float32
+
+      def initialize(*, @lit = true, @alpha = G::Alpha3D::Cutout, cutoff : Number = 0.45_f32,
+                     @casts_shadow = true, @double_sided = true,
+                     @sampler = G::Sampler3D.new(filter: :nearest),
+                     @program = nil, @parameters = StaticArray(Float32, 4).new(0_f32),
+                     tilt_x : Number = 0_f32)
+        @cutoff = cutoff.to_f32
+        @tilt_x = tilt_x.to_f32
+      end
+    end
+
+    # Per-camera lens and film post-processing stack attached to a `Camera3D`
+    # entity (skybox override, HDR bloom, depth-driven bokeh DoF, tone
+    # mapping, vignette, 3D ColorLUT grading, FXAA). Only views rendered through
+    # that camera receive these passes, keeping editor viewports and secondary
+    # render-to-texture cameras isolated.
+    struct PostProcess3D < Garnet::Component
+      getter bloom : G::Bloom?
+      getter depth_of_field : DepthOfFieldConfig?
+      getter tone_map : G::ToneMap?
+      getter vignette : G::Vignette?
+      getter color_lut : G::ColorLUT?
+      getter antialias : G::Antialias?
+      getter skybox : G::Texture?
+      getter skybox_tint : Garnet::Color
+
+      def initialize(@bloom = nil, @depth_of_field = nil, @tone_map = nil,
+                     @color_lut = nil, @antialias = nil, @skybox = nil, *,
+                     @vignette = nil, @skybox_tint = Garnet::Color::WHITE)
+      end
+    end
+  end
+
+  # Composes 3D local frames from *entity* to the root of its world.
+  #
+  # Uses the cached `GlobalTransform3D` when it is provably current.
+  def world_transform_3d(entity : Entity) : Garnet::Math::Mat4
+    raise ArgumentError.new("3D transform requires a live World entity") if entity.dead? || !entity.world
+    Transforms.cached_3d?(entity) || Scene.compose_world_3d(entity)
+  end
+
+  # World-space position of *entity*'s origin (Y-up). See `#world_transform_3d`.
+  def world_position_3d(entity : Entity) : Garnet::Math::Vec3
+    world_transform_3d(entity).translation
+  end
+
+  def reparent_keep_world_3d(entity : Entity, parent : Entity?) : Nil
+    owner = entity.world || raise ArgumentError.new("Reparenting requires a World entity")
+    if entity.dead? || (parent && (parent.dead? || !parent.world.same?(owner)))
+      raise ArgumentError.new("Reparenting requires live entities in the same World")
+    end
+    owner.defer do
+      unless entity.dead? || parent.try(&.dead?) || entity.parent.same?(parent)
+        parent_world = parent ? world_transform_3d(parent) : Garnet::Math::Mat4.identity
+        parent_inverse = parent_world.inverse_affine_3d? || raise ArgumentError.new("New parent must be invertible")
+        placement = planar_transform_3d(entity).inverse_affine_3d? || raise ArgumentError.new("Planar placement must be invertible")
+        local = S::Transform3D.new(parent_inverse * world_transform_3d(entity) * placement)
+        owner.reparent(entity, parent)
+        entity << local
+      end
+    end
+  end
+
+  def extract_3d(root : Entity, camera : Entity, target : G::RenderTarget,
+                 clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)) : G::Frame3D
+    extract_3d(root, camera, target, clear, Dependencies.new)
+  end
+
+  # Yields visible draws with their owning entities as the frame is extracted.
+  # Auxiliary passes and nested captures have separate camera geometry.
+  def extract_3d(root : Entity, camera : Entity, target : G::RenderTarget,
+                 clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32),
+                 &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
+    extract_3d(root, camera, target, clear, Dependencies.new, owner)
+  end
+
+  # Extracts a 3D scene and records it onto *canvas* inside *rect*, applying
+  # any per-camera `PostProcess3D` stack (skybox, HDR bloom, depth-of-field,
+  # tone map, vignette, ColorLUT, FXAA) attached to *camera*. Returns the
+  # extracted `Frame3D`.
+  def draw_3d(canvas : G::Recorder, root : Entity, camera : Entity, target : G::RenderTarget,
+              rect : Garnet::Math::Rect, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32),
+              &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
+    post = camera[S::PostProcess3D]?
+    effective_target = if post && (post.bloom || post.tone_map || post.depth_of_field) && !target.format.hdr?
+                         G::RenderTarget.new(target.width, target.height, format: G::ColorFormat::RGBA16F)
+                       else
+                         target
+                       end
+    effective_clear = (post && post.skybox) ? Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32) : clear
+    frame = extract_3d(root, camera, effective_target, effective_clear, &owner)
+    effects = [] of G::ImageEffect
+    if post
+      post.bloom.try { |effect| effects << effect }
+      if dof = post.depth_of_field
+        cam = camera[S::Camera3D]
+        effects << G::DepthOfField3D.new(frame,
+          focus_distance: dof.focus_distance, focus_range: dof.focus_range,
+          near: cam.near, far: cam.far,
+          near_radius: dof.near_radius, far_radius: dof.far_radius,
+          orthographic: cam.orthographic?)
+      end
+      post.tone_map.try { |effect| effects << effect }
+      post.vignette.try { |effect| effects << effect }
+      post.color_lut.try { |effect| effects << effect }
+      post.antialias.try { |effect| effects << effect }
+    end
+    paint = -> do
+      if sky = post.try(&.skybox)
+        tint = post.try(&.skybox_tint) || Garnet::Color::WHITE
+        canvas.save do
+          canvas.translate(rect.x, rect.y)
+          canvas.scale(rect.width, rect.height)
+          canvas.draw_mesh(G::Drawing::QUAD, G::Material.new(G::TextureRegion.new(sky), G::Sampler.new(G::Filter::Linear), tint))
+        end
+      end
+      canvas.draw_view(frame, rect)
+    end
+    if effects.empty?
+      paint.call
+    else
+      canvas.effects(G::EffectChain.new(effects)) { paint.call }
+    end
+    frame
+  end
+
+  # :ditto:
+  def draw_3d(canvas : G::Recorder, root : Entity, camera : Entity, target : G::RenderTarget,
+              rect : Garnet::Math::Rect, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)) : G::Frame3D
+    draw_3d(canvas, root, camera, target, rect, clear) { |_entity, _draw| }
+  end
+
+  # Renders a 3D subtree through *camera* into a retained GPU texture.
+  # Root and camera use their current world transforms.
+  def render_to_texture(renderer, root : Entity, camera : Entity, target : G::RenderTarget,
+                        *, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)) : G::Texture
+    renderer.render(extract_3d(root, camera, target, clear))
+  end
+
+  # Captures the 3D subtree through *camera* as top-down RGBA8 pixels.
+  def capture(renderer, root : Entity, camera : Entity, target : G::RenderTarget,
+              *, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)) : G::Image
+    raise ArgumentError.new("Entity capture requires an RGBA8 target") if target.format.hdr?
+    renderer.readback(render_to_texture(renderer, root, camera, target, clear: clear))
+  end
+
+  # :nodoc:
+  def nested_3d(root : Entity, camera : Entity, target : G::RenderTarget, clear : Garnet::Color,
+                active : Dependencies) : G::Frame3D
+    extract_3d(root, camera, target, clear, active)
+  end
+
+  private def extract_3d(root : Entity, camera : Entity, target : G::RenderTarget, clear : Garnet::Color,
+                         active : Dependencies, owner : Proc(Entity, G::Draw3D, Nil)? = nil) : G::Frame3D
+    dependency = {G.cache_key(root), true}
+    raise ArgumentError.new("Scene composition dependency cycle") unless active.add?(dependency)
+    begin
+      project_3d(root, camera, target, clear, active, owner)
+    ensure
+      active.delete(dependency)
+    end
+  end
+
+  private def project_3d(root : Entity, camera : Entity, target : G::RenderTarget, clear : Garnet::Color,
+                         active : Dependencies, owner : Proc(Entity, G::Draw3D, Nil)?) : G::Frame3D
+    unless !root.dead? && root.world && root.world.same?(camera.world)
+      raise ArgumentError.new("3D scene and camera must belong to the same World")
+    end
+    settings = camera[S::Camera3D]? || raise ArgumentError.new("3D camera entity requires Camera3D")
+    camera_world = world_transform_3d(camera)
+    view = camera_world.inverse_affine_3d? || raise ArgumentError.new("3D camera transform must be invertible")
+    projection = settings.projection(target.width.to_f32 / target.height) * view
+    lights = @lights_scratch
+    lights.clear
+    parent = root.parent.try { |entity| world_transform_3d(entity) } || Garnet::Math::Mat4.identity
+    culler = acquire_culler(projection)
+    begin
+      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera_world, culler), active_drawables_3d(root.world), lights, active, false)
+      cull_3d(culler, root.world)
+      # Opaque draws keep traversal order; blended ones follow, back to front.
+      draws = culler.ordered(view) { |draw, entity| owner.try &.call(entity, draw) }
+    ensure
+      release_culler(culler)
+    end
+    if root[S::GroupedDraws3D]?
+      opaque = draws.index(&.material.alpha.translucent?) || draws.size
+      draws = group_draws_3d(draws, opaque) if opaque > 1
+    end
+    eye = Garnet::Math::Vec3.new(camera_world[0, 3], camera_world[1, 3], camera_world[2, 3])
+    environment = root[S::Environment3D]?.try(&.environment)
+    if !lights.empty?
+      base = environment || G::Environment3D.new
+      combined = Array(G::Light3D).new(base.light_count + lights.size)
+      base.each_light { |l| combined << l }
+      lights.each { |l| combined << l }
+      if combined.size > G::Environment3D::MAX_LIGHTS
+        focus = base.interactor_radius > 0_f32 ? base.interactor : eye
+        directional = combined.select(&.directional?)
+        local = combined.reject(&.directional?).sort_by do |l|
+          d = l.vector - focus
+          d.x * d.x + d.y * d.y + d.z * d.z
+        end
+        slots = {G::Environment3D::MAX_LIGHTS - directional.size, 0}.max
+        combined = directional.first(G::Environment3D::MAX_LIGHTS) + local.first(slots)
+      end
+      environment = G::Environment3D.new(base.ambient, combined, base.fog, base.ground_fog,
+        diffuse_probe: base.diffuse_probe, specular_environment: base.specular_environment,
+        time: base.time, wind_direction: base.wind_direction, wind_strength: base.wind_strength,
+        interactor: base.interactor, interactor_radius: base.interactor_radius)
+    end
+    lights.clear
+    active_env = environment || G::Environment3D::DEFAULT
+    shadow = if settings = root[S::ShadowView3D]?
+               raise ArgumentError.new("Choose a single shadow view") if root[S::PointShadow3D]? || root[S::CascadedShadow3D]?
+               project_shadow_3d(root, parent, settings, active)
+             elsif settings = root[S::PointShadow3D]?
+               raise ArgumentError.new("Choose a single shadow view") if root[S::CascadedShadow3D]?
+               project_point_shadow(root, parent, settings, active)
+             elsif settings = root[S::CascadedShadow3D]?
+               project_cascaded_shadow(root, parent, settings, active_env, projection, camera_world,
+                 settings_near: camera[S::Camera3D].near, settings_far: camera[S::Camera3D].far, active: active)
+             end
+    bound = root[S::Shadows3D]?.try do |settings|
+      raise ArgumentError.new("Use one shadow configuration per scene view") if shadow
+      settings.casters.map do |caster|
+        view = caster.view
+        native = case view
+                 when S::ShadowView3D  then project_shadow_3d(root, parent, view, active)
+                 when S::PointShadow3D then project_point_shadow(root, parent, view, active)
+                 else raise ArgumentError.new("Unsupported shadow view")
+                 end
+        G::BoundShadow3D.new(caster.light_index, native)
+      end
+    end || G::Frame3D::EMPTY_SHADOWS
+    outline = target.format.hdr? ? nil : root[S::Outline3D]?.try(&.style)
+    frame = G::Frame3D.adopt(draws, projection, target, clear,
+      environment: active_env, eye: eye, shadow: shadow, shadows: bound,
+      outline: outline, edges: root[S::Edges3D]?.try(&.style), ssao: root[S::SSAO3D]?.try(&.settings))
+    if refl = root[S::PlanarReflection3D]?
+      frame.planar_reflection = G::Frame3D::PlanarReflection.new(refl.plane, refl.width, refl.height, refl.clear)
+    end
+    frame
+  end
+
+  @lights_scratch = [] of G::Light3D
+  @group_ids = {} of Tuple(G::Material3D, UInt64, UInt64, Bool) => Int32
+  @group_of = [] of Int32
+  @group_starts = [] of Int32
+  @group_scratch = [] of G::Draw3D
+
+  # Stable grouping of the first *count* draws by material and mesh streams,
+  # in first-appearance order; the rest follow unchanged. Scatters into a
+  # reusable scratch buffer and copies back in place so a warmed-up frame
+  # allocates nothing.
+  private def group_draws_3d(draws : Array(G::Draw3D), count : Int32 = draws.size) : Array(G::Draw3D)
+    ids, of, starts, scratch = @group_ids, @group_of, @group_starts, @group_scratch
+    ids.clear
+    of.clear
+    starts.clear
+    count.times do |i|
+      draw = draws.unsafe_fetch(i)
+      mesh = draw.mesh
+      key = {draw.material, mesh.positions.object_id, mesh.indices.object_id, !draw.skin.nil? || !draw.surface.nil?}
+      id = ids.put_if_absent(key) { ids.size }
+      starts << 0 if id == starts.size
+      starts[id] += 1
+      of << id
+    end
+    # Every draw its own group: already in order.
+    return draws if starts.size == count
+    total = 0
+    starts.size.times do |g|
+      size = starts[g]
+      starts[g] = total
+      total += size
+    end
+    scratch.clear
+    first = draws.unsafe_fetch(0)
+    count.times { scratch << first }
+    count.times do |i|
+      g = of.unsafe_fetch(i)
+      scratch.to_unsafe[starts[g]] = draws.unsafe_fetch(i)
+      starts[g] += 1
+    end
+    draws.to_unsafe.copy_from(scratch.to_unsafe, count)
+    scratch.clear
+    draws
+  end
+
+  private def project_cascaded_shadow(root, parent, settings : S::CascadedShadow3D, environment : G::Environment3D,
+                                      camera_vp : Garnet::Math::Mat4, camera_world : Garnet::Math::Mat4, *,
+                                      settings_near : Float32, settings_far : Float32, active : Dependencies) : G::Shadow3D
+    direction = settings.towards_light ||
+                environment.lights.find { |l| l.range == 0_f32 }.try(&.vector) ||
+                Garnet::Math::Vec3.new(0.45_f32, 0.85_f32, 0.40_f32)
+    far_bound = {settings_far, {settings.max_distance, settings_near + 1_f32}.max}.min
+    # First compute cascade matrices to obtain the widest cascade frustum for caster culling.
+    probe = G::Shadow3D.cascaded(direction, camera_vp, settings.resolution, [] of G::Draw3D,
+      near: settings_near, far: far_bound, cascades: settings.cascades, lambda: settings.lambda,
+      bias: settings.bias, strength: settings.strength, filtered: settings.filtered?,
+      blend: settings.blend, depth_padding: settings.depth_padding)
+    casters = collect_casters(root, parent, probe.cascade_views.last, camera_world, active)
+    casters = group_draws_3d(casters) if root[S::GroupedDraws3D]?
+    G::Shadow3D.cascaded(probe.cascade_views, probe.target, casters,
+      splits: probe.cascade_splits, bias: settings.bias, strength: settings.strength,
+      filtered: settings.filtered?, blend: settings.blend)
+  end
+
+  private def project_shadow_3d(root, parent, settings, active) : G::Shadow3D
+    camera = settings.camera
+    lens = camera[S::Camera3D]?
+    unless root.world.same?(camera.world) && lens && lens.orthographic?
+      raise ArgumentError.new("Directional shadow camera must be orthographic and belong to the scene World")
+    end
+    world = world_transform_3d(camera)
+    inverse = world.inverse_affine_3d? || raise ArgumentError.new("Shadow camera transform must be invertible")
+    target = settings.target
+    projection = lens.projection(target.width.to_f32 / target.height) * inverse
+    casters = collect_casters(root, parent, projection, world, active)
+    casters = group_draws_3d(casters) if root[S::GroupedDraws3D]?
+    G::Shadow3D.adopt(projection, target, casters, settings.bias, settings.strength, filtered: settings.filtered?)
+  end
+
+  private def project_point_shadow(root, parent, settings, active) : G::Shadow3D
+    node = settings.light
+    light = node[S::Light3D]?.try(&.light)
+    unless root.world.same?(node.world) && light && light.range > 0
+      raise ArgumentError.new("Point shadow requires a point light in the same World")
+    end
+    world = world_transform_3d(node)
+    x, y, z, _ = world.transform(light.vector.x, light.vector.y, light.vector.z)
+    range = light.range
+    mat = Garnet::Math::Mat4
+    bounds = mat.orthographic(range * 2, range * 2, 0_f32, range * 2) * mat.identity.translate(-x, -y, -z - range)
+    casters = collect_casters(root, parent, bounds, world, active)
+    G::Shadow3D.point(Garnet::Math::Vec3.new(x, y, z), range, settings.resolution, casters,
+      near: settings.near, bias: settings.bias, strength: settings.strength)
+  end
+
+  # Extracts and culls shadow casters through *projection*.
+  private def collect_casters(root, parent, projection, camera, active) : Array(G::Draw3D)
+    culler = acquire_culler(projection)
+    begin
+      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera, culler), active_drawables_3d(root.world), nil, active, true)
+      cull_3d(culler, root.world)
+      culler.visible
+    ensure
+      release_culler(culler)
+    end
+  end
+
+  private def planar_transform_3d(entity : Entity) : Garnet::Math::Mat4
+    if planar = Scene.local_frame_2d(entity)
+      FLIP_Y * planar * FLIP_Y
+    else
+      Garnet::Math::Mat4.identity
+    end
+  end
+
+  private def extract_3d_node(entity, parent, context : DrawContext3D, drawables : Array(DrawableExtractor3D), lights : Array(G::Light3D)?,
+                              active : Dependencies, captured : Bool) : Nil
+    return if entity.dead? || entity[S::Visibility]?.try(&.visible?) == false
+    world = parent * Scene.local_frame_3d(entity)
+    if lights && (source = entity[S::Light3D]?)
+      lights << source.light.transformed(world)
+    end
+    oriented = if billboard = entity[S::Billboard3D]?
+                 billboard_transform(world, context.camera, billboard.upright?)
+               else
+                 world
+               end
+    highlighted = !!entity[S::Highlight3D]?
+    context.at(entity, highlighted, captured)
+    drawables.each { |extractor| extractor.call(entity, oriented, context) }
+    captured = true if entity[S::Plane2D]?
+    entity.children.each { |child| extract_3d_node(child, world, context, drawables, lights, active, captured) }
+  end
+
+  private def billboard_transform(world, camera, upright)
+    vector = Garnet::Math::Vec3
+    right = vector.new(camera[0, 0], upright ? 0_f32 : camera[1, 0], camera[2, 0])
+    if right.dot(right) <= 1e-10_f32
+      right = vector.new(1_f32, 0_f32, 0_f32)
+    end
+    right = right.normalized
+    up = if upright
+           vector.new(0_f32, 1_f32, 0_f32)
+         else
+           vector.new(camera[0, 1], camera[1, 1], camera[2, 1]).normalized
+         end
+    back = right.cross(up).normalized
+    up = back.cross(right)
+    matrix = world
+    {right, up, back}.each_with_index do |axis, column|
+      width = ::Math.sqrt(world[0, column] ** 2 + world[1, column] ** 2 + world[2, column] ** 2)
+      3.times { |row| matrix[row, column] = axis[row] * width }
+    end
+    matrix
+  end
+end

@@ -1,0 +1,385 @@
+class Garnet::Scene
+  # Output and services handed to a 2D drawable extractor registered with
+  # `Scene.register_drawable`.
+  #
+  # Append operations with `#<<`. Operation transforms are in output
+  # coordinates: use the `transform` the extractor receives, which already
+  # includes the extraction view (camera).
+  class DrawContext
+    # The scene performing the extraction.
+    getter scene : Scene
+    # View applied to the extraction root (identity unless a camera is used).
+    getter view : Garnet::Math::Mat4 = Garnet::Math::Mat4.identity
+    # :nodoc:
+    property operations : Array(Graphics::DrawingOp) = [] of Graphics::DrawingOp
+    # :nodoc:
+    property bounds : Tuple(Float32, Float32, Float32, Float32)? = nil
+    # :nodoc:
+    getter active : Set(Tuple(UInt64, Bool))
+    # :nodoc:
+    getter drawables : Array(DrawableExtractor2D) = [] of DrawableExtractor2D
+    # :nodoc:
+    getter world : World? = nil
+    # :nodoc: Presence of optional structural components in the extracted world.
+    getter? visibility = true, viewport = true, mask = true, effects = true, layer = true, clip = true, blend = true, z = true
+    # :nodoc:
+    getter? global = false
+
+    # :nodoc:
+    def initialize(@scene : Scene, @active = Set(Tuple(UInt64, Bool)).new)
+    end
+
+    # :nodoc:
+    def prepare(@world : World?, @view : Garnet::Math::Mat4, @bounds, trusted : Bool) : Nil
+      @drawables = @scene.active_drawables(world)
+      if world
+        @visibility = world.count(Components::Visibility) > 0
+        @viewport = world.count(Graphics::Components::Viewport) > 0
+        @mask = world.count(Graphics::Components::Mask) > 0
+        @effects = world.count(Graphics::Components::Effects) > 0
+        @layer = world.count(Graphics::Components::Layer) > 0
+        @clip = world.count(Graphics::Components::Clip) > 0
+        @blend = world.count(Graphics::Components::Blend) > 0
+        @z = world.count(Components::Z) > 0
+        @global = trusted && world.count(Components::GlobalTransform) > 0
+      end
+    end
+
+    # Appends *operation* to the entity's output.
+    def <<(operation : Graphics::DrawingOp) : self
+      @operations << operation
+      self
+    end
+
+    # Output-space rectangle `{x, y, width, height}` known to be visible, or
+    # `nil` when the whole output is unknown (for example inside a capture).
+    # Extractors may skip content outside it.
+    def visible_bounds : Tuple(Float32, Float32, Float32, Float32)?
+      @bounds
+    end
+
+    # Extracts *source*'s `Viewport` contents in its local coordinates,
+    # guarding against composition dependency cycles.
+    def capture(source : Entity) : Graphics::Drawing
+      @scene.capture_viewport(source, self)
+    end
+
+    # Extracts a 3D frame of *root* through *camera*, guarding against cycles.
+    def extract_3d(root : Entity, camera : Entity, target : Graphics::RenderTarget,
+                   clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)) : Graphics::Frame3D
+      @scene.nested_3d(root, camera, target, clear, @active)
+    end
+
+    # :nodoc:
+    # Runs the block with a fresh output list and returns it as a drawing.
+    def collect(bounds = @bounds, &) : Graphics::Drawing
+      outer, outer_bounds = @operations, @bounds
+      @operations = [] of Graphics::DrawingOp
+      @bounds = bounds
+      begin
+        yield
+        Graphics::Drawing.adopt(@operations)
+      ensure
+        @operations, @bounds = outer, outer_bounds
+      end
+    end
+  end
+
+  # Output and services handed to a 3D drawable extractor registered with
+  # `Scene.register_drawable_3d`.
+  class DrawContext3D
+    # Projection from world space to clip space for culling.
+    getter projection : Garnet::Math::Mat4
+    # Camera world matrix (for billboards and sorting).
+    getter camera : Garnet::Math::Mat4
+    # Reports whether the entity carries `Highlight3D`.
+    getter? highlighted : Bool = false
+    # Reports whether an ancestor (or the entity) already captured this
+    # subtree onto a `Plane2D`.
+    getter? captured : Bool = false
+    @entity : Entity? = nil
+
+    # :nodoc:
+    def initialize(@scene : Scene, @active : Set(Tuple(UInt64, Bool)), @projection, @camera, @culler : Culler3D)
+    end
+
+    # Extracts *entity*'s 2D contents in its local frame (for planes in 3D).
+    def capture(entity : Entity) : Graphics::Drawing
+      @scene.local_contents(entity, @active)
+    end
+
+    # :nodoc:
+    def at(@entity : Entity, @highlighted : Bool, @captured : Bool) : self
+      self
+    end
+
+    # Appends *draw* unless it lies entirely outside the view.
+    #
+    # The view test runs after traversal, in parallel for large scenes, and
+    # draws keep the order they were appended in.
+    def <<(draw : Graphics::Draw3D) : self
+      @culler.add(draw, @entity.not_nil!, visible: false)
+      self
+    end
+
+    # :nodoc:
+    # Appends *draw* without a view test, for extractors that already ran
+    # `#visible?` (for example before capturing a surface).
+    def append_visible(draw : Graphics::Draw3D) : self
+      @culler.add(draw, @entity.not_nil!, visible: true)
+      self
+    end
+
+    # Reports whether a unit-bounds mesh under *transform* may be visible.
+    def visible?(bounds : Garnet::Math::Bounds3D, transform : Garnet::Math::Mat4) : Bool
+      bounds.intersects_clip?(@projection * transform)
+    end
+  end
+
+  # A registered drawable extractor. Close it to unregister.
+  abstract class DrawableExtractor
+    # Lower orders extract first within an entity.
+    getter order : Int32
+    getter? closed = false
+
+    # :nodoc:
+    def initialize(@order : Int32)
+    end
+
+    # Unregisters the extractor.
+    def close : Nil
+      @closed = true
+    end
+
+    # :nodoc:
+    abstract def present?(world : World?) : Bool
+  end
+
+  # :nodoc:
+  abstract class DrawableExtractor2D < DrawableExtractor
+    abstract def call(entity : Entity, transform : Garnet::Math::Mat4, context : DrawContext) : Nil
+  end
+
+  # :nodoc:
+  class TypedDrawable(T) < DrawableExtractor2D
+    def initialize(order : Int32, @block : Proc(Entity, T, Garnet::Math::Mat4, DrawContext, Nil))
+      super(order)
+    end
+
+    def present?(world : World?) : Bool
+      world.nil? || world.count(T) > 0
+    end
+
+    def call(entity : Entity, transform : Garnet::Math::Mat4, context : DrawContext) : Nil
+      if component = entity[T]?
+        @block.call(entity, component, transform, context)
+      end
+    end
+  end
+
+  # :nodoc:
+  abstract class DrawableExtractor3D < DrawableExtractor
+    abstract def call(entity : Entity, transform : Garnet::Math::Mat4, context : DrawContext3D) : Nil
+  end
+
+  # :nodoc:
+  class TypedDrawable3D(T) < DrawableExtractor3D
+    def initialize(order : Int32, @block : Proc(Entity, T, Garnet::Math::Mat4, DrawContext3D, Nil))
+      super(order)
+    end
+
+    def present?(world : World?) : Bool
+      world.nil? || world.count(T) > 0
+    end
+
+    def call(entity : Entity, transform : Garnet::Math::Mat4, context : DrawContext3D) : Nil
+      if component = entity[T]?
+        @block.call(entity, component, transform, context)
+      end
+    end
+  end
+
+  @@drawables : Array(DrawableExtractor2D)? = nil
+  @@drawables_3d : Array(DrawableExtractor3D)? = nil
+  @drawables = [] of DrawableExtractor2D
+  @drawables_3d = [] of DrawableExtractor3D
+
+  # Registers a 2D extractor for component *type* for every `Scene`.
+  #
+  # The block receives the entity, its component, its output transform (view
+  # included) and a `DrawContext` to append operations to. Extractors run in
+  # ascending *order*; built-in drawables use orders 0–700. Children draw
+  # after all of an entity's own drawables.
+  #
+  # ```
+  # Garnet::Scene.register_drawable(Healthbar) do |entity, bar, transform, output|
+  #   output << Garnet::Graphics::PrimitiveOp.new(bar.primitive, transform)
+  # end
+  # ```
+  def self.register_drawable(type : T.class, order : Int32 = 1000,
+                             &block : Entity, T, Garnet::Math::Mat4, DrawContext -> Nil) : DrawableExtractor forall T
+    insert(global_drawables, TypedDrawable(T).new(order, block))
+  end
+
+  # Registers a 2D extractor for *type* on this scene instance only.
+  def register_drawable(type : T.class, order : Int32 = 1000,
+                        &block : Entity, T, Garnet::Math::Mat4, DrawContext -> Nil) : DrawableExtractor forall T
+    Scene.insert(@drawables, TypedDrawable(T).new(order, block))
+  end
+
+  # Registers a 3D extractor for component *type* for every `Scene`.
+  #
+  # The block receives the entity, its component, its world (or billboarded)
+  # matrix and a `DrawContext3D`; append `Graphics::Draw3D` values with `<<`.
+  def self.register_drawable_3d(type : T.class, order : Int32 = 1000,
+                                &block : Entity, T, Garnet::Math::Mat4, DrawContext3D -> Nil) : DrawableExtractor forall T
+    insert(global_drawables_3d, TypedDrawable3D(T).new(order, block))
+  end
+
+  # Registers a 3D extractor for *type* on this scene instance only.
+  def register_drawable_3d(type : T.class, order : Int32 = 1000,
+                           &block : Entity, T, Garnet::Math::Mat4, DrawContext3D -> Nil) : DrawableExtractor forall T
+    Scene.insert(@drawables_3d, TypedDrawable3D(T).new(order, block))
+  end
+
+  # :nodoc:
+  def self.insert(list : Array(E), extractor : E) : E forall E
+    list.reject!(&.closed?)
+    index = list.index { |existing| existing.order > extractor.order } || list.size
+    list.insert(index, extractor)
+    extractor
+  end
+
+  # :nodoc:
+  def self.global_drawables : Array(DrawableExtractor2D)
+    @@drawables ||= begin
+      list = [] of DrawableExtractor2D
+      register_builtin_drawables(list)
+      list
+    end
+  end
+
+  # :nodoc:
+  def self.global_drawables_3d : Array(DrawableExtractor3D)
+    @@drawables_3d ||= begin
+      list = [] of DrawableExtractor3D
+      register_builtin_drawables_3d(list)
+      list
+    end
+  end
+
+  @active_drawables_2d = [] of DrawableExtractor2D
+  @active_drawables_3d = [] of DrawableExtractor3D
+
+  # Active extractors for a pass over *world*, in order.
+  # :nodoc:
+  def active_drawables(world : World?) : Array(DrawableExtractor2D)
+    merge(Scene.global_drawables, @drawables, world, @active_drawables_2d)
+  end
+
+  # :nodoc:
+  def active_drawables_3d(world : World?) : Array(DrawableExtractor3D)
+    merge(Scene.global_drawables_3d, @drawables_3d, world, @active_drawables_3d)
+  end
+
+  private def merge(global : Array(E), local : Array(E), world : World?, result : Array(E)) : Array(E) forall E
+    result.clear
+    global.each { |extractor| result << extractor if !extractor.closed? && extractor.present?(world) }
+    unless local.empty?
+      local.each { |extractor| result << extractor if !extractor.closed? && extractor.present?(world) }
+      sorted = result.each_with_index.to_a.sort_by! { |(extractor, index)| {extractor.order, index} }
+      result.clear
+      sorted.each { |(extractor, _)| result << extractor }
+    end
+    result
+  end
+
+  private def self.register_builtin_drawables(list : Array(DrawableExtractor2D)) : Nil
+    insert(list, TypedDrawable(Graphics::Components::Picture).new(0, ->(_entity : Entity, picture : Graphics::Components::Picture, transform : Garnet::Math::Mat4, output : DrawContext) {
+      output << Graphics::PictureOp.new(picture.drawing, transform)
+      nil
+    }))
+    insert(list, TypedDrawable(Components::View3D).new(100, ->(_entity : Entity, view : Components::View3D, transform : Garnet::Math::Mat4, output : DrawContext) {
+      frame = output.extract_3d(view.source, view.camera, view.target, view.clear)
+      placement = transform.scale(view.target.width.to_f32, view.target.height.to_f32)
+      output << Graphics::View3DOp.new(frame, Graphics::Drawing::QUAD, placement)
+      nil
+    }))
+    insert(list, TypedDrawable(Graphics::Components::Drawable).new(200, ->(_entity : Entity, drawable : Graphics::Components::Drawable, transform : Garnet::Math::Mat4, output : DrawContext) {
+      output << Graphics::PrimitiveOp.new(drawable.primitive, transform)
+      nil
+    }))
+    insert(list, TypedDrawable(Graphics::Components::MeshDrawable).new(300, ->(_entity : Entity, mesh : Graphics::Components::MeshDrawable, transform : Garnet::Math::Mat4, output : DrawContext) {
+      output << Graphics::PrimitiveOp.new(Graphics::MeshPrimitive.new(Graphics::Draw.new(mesh.mesh, mesh.material)), transform)
+      nil
+    }))
+    insert(list, TypedDrawable(Graphics::Components::Sprite).new(400, ->(_entity : Entity, sprite : Graphics::Components::Sprite, transform : Garnet::Math::Mat4, output : DrawContext) {
+      output << Graphics::PrimitiveOp.new(sprite.primitive, sprite.placement(transform))
+      nil
+    }))
+    insert(list, TypedDrawable(Graphics::Components::Surface).new(500, ->(_entity : Entity, surface : Graphics::Components::Surface, transform : Garnet::Math::Mat4, output : DrawContext) {
+      source = surface.source
+      raise ArgumentError.new("Viewport source is dead") if source.dead?
+      viewport = source[Graphics::Components::Viewport]? || raise ArgumentError.new("Surface source requires a Viewport")
+      output << Graphics::SurfaceOp.new(output.capture(source), viewport.target, surface.mesh, transform)
+      nil
+    }))
+    insert(list, TypedDrawable(Graphics::Components::Pattern).new(600, ->(_entity : Entity, pattern : Graphics::Components::Pattern, transform : Garnet::Math::Mat4, output : DrawContext) {
+      source = pattern.source
+      raise ArgumentError.new("Pattern source is dead") if source.dead?
+      viewport = source[Graphics::Components::Viewport]? || raise ArgumentError.new("Pattern source requires a Viewport")
+      output << Graphics::PatternOp.new(output.capture(source), viewport.target, pattern.primitive, pattern.mapping, transform)
+      nil
+    }))
+    insert(list, TypedDrawable(Components::TileMap).new(700, ->(_entity : Entity, tiles : Components::TileMap, transform : Garnet::Math::Mat4, output : DrawContext) {
+      tiles.extract(transform, output)
+      nil
+    }))
+  end
+
+  private def self.register_builtin_drawables_3d(list : Array(DrawableExtractor3D)) : Nil
+    insert(list, TypedDrawable3D(Components::MeshDrawable3D).new(0, ->(_entity : Entity, drawable : Components::MeshDrawable3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      output << Graphics::Draw3D.new(drawable.mesh, transform, material: drawable.material, highlighted: output.highlighted?)
+      nil
+    }))
+    insert(list, TypedDrawable3D(Components::Drawables3D).new(100, ->(_entity : Entity, model : Components::Drawables3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      model.each do |draw|
+        output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: draw.material, surface: draw.surface,
+          skin: draw.skin, highlighted: output.highlighted? || draw.highlighted?)
+      end
+      nil
+    }))
+    insert(list, TypedDrawable3D(Components::Plane2D).new(150, ->(entity : Entity, plane : Components::Plane2D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      return nil if output.captured?
+      local = transform.scale(plane.width, plane.height, 1_f32)
+      if output.visible?(Graphics::Mesh3D::PLANE.bounds, local)
+        surface = Graphics::Surface3D.new(output.capture(entity), plane.target)
+        output.append_visible(Graphics::Draw3D.new(Graphics::Mesh3D::PLANE, local, material: plane.material, surface: surface, highlighted: output.highlighted?))
+      end
+      nil
+    }))
+    insert(list, TypedDrawable3D(Graphics::Components::Sprite).new(200, ->(entity : Entity, sprite : Graphics::Components::Sprite, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      return nil if output.captured? || entity[Components::Plane2D]? || sprite.width <= 0 || sprite.height <= 0
+      style = entity[Components::Sprite3DStyle]?
+      local = transform
+      local = local.rotate_x(style.tilt_x) if style && style.tilt_x != 0_f32
+      local = local.translate(-sprite.anchor_x * sprite.width, sprite.anchor_y * sprite.height, 0_f32)
+        .scale(sprite.width, sprite.height, 1_f32)
+      local = local.translate(1_f32, 0_f32, 0_f32).scale(-1_f32, 1_f32, 1_f32) if sprite.flip_x?
+      local = local.translate(0_f32, -1_f32, 0_f32).scale(1_f32, -1_f32, 1_f32) if sprite.flip_y?
+      if output.visible?(Graphics::Mesh3D::PLANE.bounds, local)
+        material = if style
+                     Graphics::Material3D.new(tint: sprite.tint, unlit: !style.lit?, alpha: style.alpha,
+                       cutoff: style.cutoff, double_sided: style.double_sided?, casts_shadow: style.casts_shadow?,
+                       region: sprite.region, sampler: style.sampler, program: style.program,
+                       parameters: style.parameters)
+                   else
+                     Graphics::Material3D.new(tint: sprite.tint, unlit: true, alpha: :blend, region: sprite.region,
+                       sampler: Graphics::Sampler3D.new(filter: :nearest))
+                   end
+        output.append_visible(Graphics::Draw3D.new(Graphics::Mesh3D::PLANE, local, material: material))
+      end
+      nil
+    }))
+  end
+end
