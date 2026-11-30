@@ -5,6 +5,8 @@ license: MIT
 description: Backend-neutral ECS scene extraction and mixed drawing composition
 dependencies:
   garnet-ecs:
-    path: ../ecs
+    github: garnet-engine/ecs
+    branch: main
   garnet-graphics:
-    path: ../graphics
+    github: garnet-engine/graphics
+    branch: main
