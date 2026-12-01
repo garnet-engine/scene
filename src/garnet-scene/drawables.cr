@@ -338,13 +338,17 @@ class Garnet::Scene
   end
 
   private def self.register_builtin_drawables_3d(list : Array(DrawableExtractor3D)) : Nil
-    insert(list, TypedDrawable3D(Components::MeshDrawable3D).new(0, ->(_entity : Entity, drawable : Components::MeshDrawable3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
-      output << Graphics::Draw3D.new(drawable.mesh, transform, material: drawable.material, highlighted: output.highlighted?)
+    insert(list, TypedDrawable3D(Components::MeshDrawable3D).new(0, ->(entity : Entity, drawable : Components::MeshDrawable3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      shader = entity[Components::ShaderMaterial3D]?
+      material = shader ? shader.apply(drawable.material) : drawable.material
+      output << Graphics::Draw3D.new(drawable.mesh, transform, material: material, highlighted: output.highlighted?)
       nil
     }))
-    insert(list, TypedDrawable3D(Components::Drawables3D).new(100, ->(_entity : Entity, model : Components::Drawables3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+    insert(list, TypedDrawable3D(Components::Drawables3D).new(100, ->(entity : Entity, model : Components::Drawables3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      shader = entity[Components::ShaderMaterial3D]?
       model.each do |draw|
-        output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: draw.material, surface: draw.surface,
+        material = shader ? shader.apply(draw.material) : draw.material
+        output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: material, surface: draw.surface,
           skin: draw.skin, highlighted: output.highlighted? || draw.highlighted?)
       end
       nil

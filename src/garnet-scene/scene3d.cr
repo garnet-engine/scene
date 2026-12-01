@@ -43,6 +43,35 @@ class Garnet::Scene
       end
     end
 
+    # Draws the entity's meshes (`MeshDrawable3D`, `Drawables3D`) with fragment
+    # *program* and its *parameters* in place of their materials' own
+    # programs, keeping every other material setting. The editor edits the
+    # parameters through the schema `SceneData::ShaderMaterials` derives from
+    # the program's reflected fields.
+    struct ShaderMaterial3D < Garnet::Component
+      getter program : G::Fragment3D
+      # The parameter values, or nil when the program declares none.
+      getter parameters : G::ShaderParameters?
+
+      def initialize(@program, parameters : G::ShaderParameters? = nil)
+        if program.parameter_size == 0
+          raise ArgumentError.new("#{program.name} declares no parameters") if parameters
+          @parameters = nil
+        else
+          values = parameters || program.default_parameters || raise ArgumentError.new("#{program.name} has no default parameters")
+          unless values.size == program.parameter_size
+            raise ArgumentError.new("#{program.name} takes #{program.parameter_size} bytes of parameters, not #{values.size}")
+          end
+          @parameters = values
+        end
+      end
+
+      # *material* drawn by this program.
+      def apply(material : G::Material3D) : G::Material3D
+        material.with_program(program, parameters)
+      end
+    end
+
     # Capture local X-right, Y-down scene contents onto a world-space plane.
     struct Plane2D < Garnet::Component
       getter target : G::RenderTarget
@@ -227,13 +256,13 @@ class Garnet::Scene
       getter? double_sided : Bool
       getter sampler : G::Sampler3D
       getter program : G::Fragment3D?
-      getter parameters : StaticArray(Float32, 4)
+      getter parameters : G::ShaderParameters?
       getter tilt_x : Float32
 
       def initialize(*, @lit = true, @alpha = G::Alpha3D::Cutout, cutoff : Number = 0.45_f32,
                      @casts_shadow = true, @double_sided = true,
                      @sampler = G::Sampler3D.new(filter: :nearest),
-                     @program = nil, @parameters = StaticArray(Float32, 4).new(0_f32),
+                     @program = nil, @parameters = nil,
                      tilt_x : Number = 0_f32)
         @cutoff = cutoff.to_f32
         @tilt_x = tilt_x.to_f32
