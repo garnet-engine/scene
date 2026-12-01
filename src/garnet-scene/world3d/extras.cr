@@ -120,12 +120,14 @@ class Garnet::Scene
     private def apply_stylized_relief(draw : Garnet::Graphics::Draw3D) : Garnet::Graphics::Draw3D
       m = draw.material
       return draw if m.unlit? || !m.program.nil?
-      params = StaticArray[0_f32, 0_f32, 0.32_f32, 0.08_f32]
+      params = Garnet::Graphics::Shaders::StylizedLit::StylizedLitParameters.new
+      params.specular_strength = 0.32_f32
+      params.world_variation = 0.08_f32
       mat = Garnet::Graphics::Material3D.new(
         m.tint, m.texture, m.sampler, m.alpha, m.cutoff, false, m.double_sided?,
         region: m.region,
         program: Garnet::Graphics::Materials3D::STYLIZED_LIT_PROGRAM,
-        parameters: params,
+        parameters: Garnet::Graphics::ShaderParameters.new(params),
         casts_shadow: m.casts_shadow?,
         physical: m.physical,
       )

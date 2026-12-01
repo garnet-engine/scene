@@ -155,3 +155,42 @@ describe "Phase 1 3D pipeline, materials, and post-processing" do
     m7.depth_write?.should be_false
   end
 end
+
+describe Garnet::Scene::Components::ShaderMaterial3D do
+  it "draws the entity's meshes and model draws with its program and parameters" do
+    world = Garnet::World.new
+    root = Garnet::Entity.new
+    root << Garnet::Scene::Components::Scene3DRoot.new
+    program = Garnet::Graphics::Materials3D::FIRE_PARTICLE_PROGRAM
+    flame = Garnet::Graphics::Materials3D.fire_particle(:ember, intensity: 2_f32).parameters
+    tint = Garnet::Color.new(0.2_f32, 0.4_f32, 0.6_f32, 1_f32)
+    mesh = Garnet::Entity.new
+    mesh << Garnet::Scene::Components::Transform3D.new(0_f32, 0_f32, 0_f32)
+    mesh << Garnet::Scene::Components::MeshDrawable3D.new(Garnet::Graphics::Mesh3D::PLANE, Garnet::Graphics::Material3D.new(tint: tint))
+    mesh << Garnet::Scene::Components::ShaderMaterial3D.new(program, flame)
+    root << mesh
+    model = Garnet::Entity.new
+    model << Garnet::Scene::Components::Transform3D.new(1_f32, 0_f32, 0_f32)
+    model << Garnet::Scene::Components::Drawables3D.new([Garnet::Graphics::Draw3D.new(Garnet::Graphics::Mesh3D::PLANE)])
+    model << Garnet::Scene::Components::ShaderMaterial3D.new(program)
+    root << model
+    plain = Garnet::Entity.new
+    plain << Garnet::Scene::Components::Transform3D.new(-1_f32, 0_f32, 0_f32)
+    plain << Garnet::Scene::Components::MeshDrawable3D.new(Garnet::Graphics::Mesh3D::PLANE)
+    root << plain
+    cam = Garnet::Entity.new
+    cam << Garnet::Scene::Components::Transform3D.new(0_f32, 0_f32, 6_f32)
+    cam << Garnet::Scene::Components::Camera3D.perspective(1.0_f32, 0.1_f32, 100_f32)
+    root << cam
+    world.adopt(root)
+
+    frame = Garnet::Scene.new.extract_3d(root, cam, Garnet::Graphics::RenderTarget.new(64, 64))
+    materials = frame.draws.map(&.material)
+    shaded = materials.select(&.program.same?(program))
+    shaded.size.should eq(2)
+    shaded.map(&.parameters).should contain(flame)
+    shaded.map(&.parameters).should contain(program.default_parameters)
+    shaded.find! { |material| material.parameters == flame }.tint.should eq(tint)
+    materials.count { |material| material.program.nil? }.should eq(1)
+  end
+end
