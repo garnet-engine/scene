@@ -487,7 +487,7 @@ class Garnet::Scene
         native = case view
                  when S::ShadowView3D  then project_shadow_3d(root, parent, view, active)
                  when S::PointShadow3D then project_point_shadow(root, parent, view, active)
-                 else raise ArgumentError.new("Unsupported shadow view")
+                 else                       raise ArgumentError.new("Unsupported shadow view")
                  end
         G::BoundShadow3D.new(caster.light_index, native)
       end
@@ -619,7 +619,7 @@ class Garnet::Scene
 
   private def extract_3d_node(entity, parent, context : DrawContext3D, drawables : Array(DrawableExtractor3D), lights : Array(G::Light3D)?,
                               active : Dependencies, captured : Bool) : Nil
-    return if entity.dead? || entity[S::Visibility]?.try(&.visible?) == false
+    return if entity.dead? || entity[S::Visibility]?.try(&.visible?) == false || entity[Garnet::Disabled]?
     world = parent * Scene.local_frame_3d(entity)
     if lights && (source = entity[S::Light3D]?)
       lights << source.light.transformed(world)

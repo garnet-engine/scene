@@ -166,6 +166,7 @@ class Garnet::Scene
                    viewport_content = false) : Nil
     return if entity.dead?
     return if context.visibility? && entity[S::Visibility]?.try(&.visible?) == false
+    return if entity[Garnet::Disabled]? # a disabled subtree draws nothing
     viewport = context.viewport? ? entity[C::Viewport]? : nil
     # Only viewport entities can be re-entered through a composition reference.
     id = {G.cache_key(entity), false}

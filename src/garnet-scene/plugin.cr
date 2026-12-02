@@ -136,7 +136,7 @@ class Garnet::Scene
           layers = cam3d ? cam3d.layers : UInt32::MAX
           world.each_root do |candidate|
             sroot = candidate[Components::Scene3DRoot]? || next
-            next if (sroot.layers & layers) == 0 || candidate[Components::Visibility]?.try(&.visible?) == false
+            next if (sroot.layers & layers) == 0 || candidate[Components::Visibility]?.try(&.visible?) == false || candidate[Garnet::Disabled]?
             roots << candidate
           end
         end
@@ -211,7 +211,7 @@ class Garnet::Scene
       else
         world.each_root do |candidate|
           scene = candidate[Components::Scene3DRoot]? || next
-          next if scene.layers & camera.layers == 0 || candidate[Components::Visibility]?.try(&.visible?) == false
+          next if scene.layers & camera.layers == 0 || candidate[Components::Visibility]?.try(&.visible?) == false || candidate[Garnet::Disabled]?
           roots << candidate
         end
       end
