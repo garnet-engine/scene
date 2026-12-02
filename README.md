@@ -423,3 +423,21 @@ snapshot also avoids a World query for every sample.
 
 Without worker threads (no `-Dpreview_mt`), every job runs inline, so the
 results are the same, and they still come at once.
+
+## Shared materials
+
+`MaterialLibrary3D` is a World resource holding `Graphics::Material3D`
+values by ID. `Components::MaterialRef3D` draws an entity's meshes
+(`MeshDrawable3D`, `Drawables3D`) with materials from it:
+- `MaterialRef3D.new("props.wood")` applies one material to every draw;
+- `MaterialRef3D.new(slots: ["props.wood", "", "props.brass"])` names one
+  per draw in order, where an empty slot keeps the draw's own material;
+- `slots` and the shared `material` can be combined: draws past the end or
+  with an empty slot use `material`.
+
+Extraction looks materials up every frame, so changing one in the library
+(`library["props.wood"] = material`) restyles every entity that uses it on
+the next frame. A shared material without a texture keeps each draw's own
+texture, sampler and physical maps (`MaterialLibrary3D.merge`), so one
+material can dress differently textured meshes. `SceneData` fills the
+library from material assets.
