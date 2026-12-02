@@ -78,12 +78,21 @@ class Garnet::Scene
 
     # *shared* in place of *draw*. When *shared* has a texture it wins whole;
     # otherwise *draw*'s texture, region, sampler and physical maps stay and
-    # everything else comes from *shared*.
+    # everything else comes from *shared*. A shared material without a
+    # program keeps *draw*'s program and parameters, so a plain material
+    # leaves a model's shading program (such as stylized lighting) alone.
     def self.merge(shared : G::Material3D, draw : G::Material3D) : G::Material3D
-      return shared if shared.texture || draw.texture.nil? && draw.physical.nil?
-      G::Material3D.new(shared.tint, draw.texture, draw.sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
-        region: draw.region, program: shared.program, parameters: shared.parameters, casts_shadow: shared.casts_shadow?,
-        physical: shared.physical || draw.physical, outline_pixels: shared.outline_pixels,
+      keep_program = shared.program.nil? && !draw.program.nil?
+      return shared if (shared.texture || draw.texture.nil? && draw.physical.nil?) && !keep_program
+      texture, region, sampler, physical = if shared.texture
+                                             {shared.texture, shared.region, shared.sampler, shared.physical}
+                                           else
+                                             {draw.texture, draw.region, draw.sampler, shared.physical || draw.physical}
+                                           end
+      program, parameters = keep_program ? {draw.program, draw.parameters} : {shared.program, shared.parameters}
+      G::Material3D.new(shared.tint, texture, sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
+        region: region, program: program, parameters: parameters, casts_shadow: shared.casts_shadow?,
+        physical: physical, outline_pixels: shared.outline_pixels,
         outline_distance: shared.outline_distance, soft_depth: shared.soft_depth,
         reads_scene_depth: shared.reads_scene_depth?, depth_write: shared.depth_write?,
         receives_planar_reflection: shared.receives_planar_reflection?)
