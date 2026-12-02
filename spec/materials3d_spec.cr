@@ -27,7 +27,7 @@ describe Garnet::Scene::MaterialLibrary3D do
     target = MatG::RenderTarget.new(40, 40)
 
     # Unknown materials keep each draw's own.
-    scene.extract_3d(root, camera, target).draws.map(&.material.tint).uniq.should eq([Garnet::Color::WHITE])
+    scene.extract_3d(root, camera, target).draws.map(&.material.tint).uniq!.should eq([Garnet::Color::WHITE])
 
     wood = Garnet::Color.new(0.5_f32, 0.3_f32, 0.1_f32, 1_f32)
     brass = Garnet::Color.new(0.9_f32, 0.7_f32, 0.2_f32, 1_f32)
