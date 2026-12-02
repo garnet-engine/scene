@@ -179,9 +179,26 @@ class Garnet::Scene
       best || current_y || 0_f32
     end
 
+    # The solid colliders of *world* as a `CollisionSnapshot`, which answers
+    # `blocked?` like this resource without touching the World.
+    def snapshot(world : Garnet::World) : CollisionSnapshot
+      shapes = [] of Tuple(Garnet::Math::Mat4, Components::Collider3D)
+      world.query(Components::Collider3D) do |entity, col|
+        next if entity.dead? || !col.solid?
+        shapes << {@scene.world_transform_3d(entity), col}
+      end
+      CollisionSnapshot.new(shapes)
+    end
+
     private def pushout_xz(entity : Garnet::Entity, col : Components::Collider3D,
                            x : Float32, z : Float32, radius : Float32) : Tuple(Float32, Float32)
-      mat = @scene.world_transform_3d(entity)
+      CollisionWorld3D.pushout_xz(@scene.world_transform_3d(entity), col, x, z, radius)
+    end
+
+    # How far to push a circle at `(x, z)` with *radius* out of collider
+    # *col* whose world transform is *mat*, in world XZ; zero when apart.
+    def self.pushout_xz(mat : Garnet::Math::Mat4, col : Components::Collider3D,
+                        x : Float32, z : Float32, radius : Float32) : Tuple(Float32, Float32)
       cx = mat[0, 3] + col.offset.x
       cz = mat[2, 3] + col.offset.z
       dx = x - cx
@@ -451,8 +468,25 @@ class Garnet::Scene
         x_axis.x, x_axis.y, x_axis.z, 0_f32,
         y_axis.x, y_axis.y, y_axis.z, 0_f32,
         z_axis.x, z_axis.y, z_axis.z, 0_f32,
-        eye.x,    eye.y,    eye.z,    1_f32,
+        eye.x, eye.y, eye.z, 1_f32,
       ])
+    end
+  end
+
+  # Solid colliders captured from a `World` (see `CollisionWorld3D#snapshot`),
+  # for overlap tests off the World, such as on `Jobs` workers.
+  class CollisionSnapshot
+    getter shapes : Array(Tuple(Garnet::Math::Mat4, Components::Collider3D))
+
+    def initialize(@shapes : Array(Tuple(Garnet::Math::Mat4, Components::Collider3D)))
+    end
+
+    # Whether a circle at `(x, z)` with *radius* overlaps any captured collider.
+    def blocked?(x : Float32, z : Float32, radius : Float32) : Bool
+      @shapes.any? do |(mat, col)|
+        px, pz = CollisionWorld3D.pushout_xz(mat, col, x, z, radius)
+        px != 0_f32 || pz != 0_f32
+      end
     end
   end
 end

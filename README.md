@@ -399,3 +399,27 @@ from a point-light entity. Attach `Components::Shadows3D` with up to four
 `ShadowCaster3D` bindings for independent lights. The indices refer to the
 frame's light order, with environment lights followed by scene lights.
 `Highlight3D` marks geometry for the root's optional `Outline3D`.
+
+## Streaming 3D worlds
+
+The world-building plugins do their heavy work on the World's `Jobs` pool,
+so a scene adopted mid-game (see `SceneData::SceneManager#load_async`)
+doesn't stall a frame:
+
+- `Model3DLoaderPlugin` loads each model asset once, on a worker. Entities
+  get their `Drawables3D` on the frame the load finishes.
+- `Terrain3DPlugin` builds terrain meshes and decodes or synthesizes
+  splatmaps on a worker (`Terrain3DPlugin.prepare`). Heights come from the
+  `Terrain3D` component, so `TerrainSampler` answers at once.
+  `TerrainSampler#settling?` is true while meshes are being prepared.
+- `Foliage3DPlugin` scatters each field on a worker
+  (`Foliage3DPlugin.scatter`) once the terrains have settled.
+
+Workers can't touch the World, so these jobs work from snapshots.
+`TerrainSampler#snapshot` and `CollisionWorld3D#snapshot` capture terrains
+and solid colliders as plain data (`TerrainSnapshot`, `CollisionSnapshot`)
+that answer the same height, normal, splat and overlap queries. Sampling a
+snapshot also avoids a World query for every sample.
+
+Without worker threads (no `-Dpreview_mt`), every job runs inline, so the
+results are the same, and they still come at once.
