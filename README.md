@@ -439,5 +439,7 @@ Extraction looks materials up every frame, so changing one in the library
 (`library["props.wood"] = material`) restyles every entity that uses it on
 the next frame. A shared material without a texture keeps each draw's own
 texture, sampler and physical maps (`MaterialLibrary3D.merge`), so one
-material can dress differently textured meshes. `SceneData` fills the
+material can dress differently textured meshes. A shared material without a
+program also keeps the draw's program and parameters, such as a model's
+stylized lighting. `SceneData` fills the
 library from material assets.

@@ -57,4 +57,14 @@ describe Garnet::Scene::MaterialLibrary3D do
     own_texture = MatG::Material3D.new(tint: Garnet::Color::WHITE, texture: MatG::Texture.new(MatG::Image.new(1, 1, Bytes[0, 0, 255, 255])))
     Garnet::Scene::MaterialLibrary3D.merge(own_texture, textured).texture.should eq(own_texture.texture)
   end
+
+  it "keeps a draw's program when the shared material has none" do
+    stylized = MatG::Material3D.new.with_program(MatG::Materials3D::STYLIZED_LIT_PROGRAM)
+    plain = MatG::Material3D.new(tint: Garnet::Color.new(0.4_f32, 0.4_f32, 0.4_f32, 1_f32))
+    merged = Garnet::Scene::MaterialLibrary3D.merge(plain, stylized)
+    merged.program.should eq(MatG::Materials3D::STYLIZED_LIT_PROGRAM)
+    merged.tint.should eq(plain.tint)
+    glow = MatG::Material3D.new.with_program(MatG::Materials3D::LIGHT_SHAFT_PROGRAM)
+    Garnet::Scene::MaterialLibrary3D.merge(glow, stylized).program.should eq(MatG::Materials3D::LIGHT_SHAFT_PROGRAM)
+  end
 end
