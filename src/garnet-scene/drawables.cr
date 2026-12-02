@@ -337,17 +337,27 @@ class Garnet::Scene
     }))
   end
 
+  # *material* of draw *index* as the entity's `MaterialRef3D` (resolved
+  # through the world's `MaterialLibrary3D`) and `ShaderMaterial3D` change it.
+  private def self.entity_material(entity : Entity, index : Int32, material : Graphics::Material3D) : Graphics::Material3D
+    if (ref = entity[Components::MaterialRef3D]?) && (library = entity.world.try(&.resource?(MaterialLibrary3D)))
+      material = library.apply(ref, index, material)
+    end
+    entity[Components::ShaderMaterial3D]?.try { |shader| material = shader.apply(material) }
+    material
+  end
+
   private def self.register_builtin_drawables_3d(list : Array(DrawableExtractor3D)) : Nil
     insert(list, TypedDrawable3D(Components::MeshDrawable3D).new(0, ->(entity : Entity, drawable : Components::MeshDrawable3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
-      shader = entity[Components::ShaderMaterial3D]?
-      material = shader ? shader.apply(drawable.material) : drawable.material
+      material = entity_material(entity, 0, drawable.material)
       output << Graphics::Draw3D.new(drawable.mesh, transform, material: material, highlighted: output.highlighted?)
       nil
     }))
     insert(list, TypedDrawable3D(Components::Drawables3D).new(100, ->(entity : Entity, model : Components::Drawables3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
-      shader = entity[Components::ShaderMaterial3D]?
+      index = 0
       model.each do |draw|
-        material = shader ? shader.apply(draw.material) : draw.material
+        material = entity_material(entity, index, draw.material)
+        index += 1
         output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: material, surface: draw.surface,
           skin: draw.skin, highlighted: output.highlighted? || draw.highlighted?)
       end
