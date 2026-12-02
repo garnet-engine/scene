@@ -66,12 +66,19 @@ class Garnet::Scene
     @loader : Loader?
     @loaded = {} of UInt64 => Components::Model3D
     @cache = {} of String => Array(Garnet::Graphics::Draw3D)
+    @loading = {} of String => Garnet::Jobs::Future(Array(Garnet::Graphics::Draw3D)?)
+    @missing = Set(String).new
     @stylized : Bool
+    @world : Garnet::World?
 
     def initialize(@loader : Loader? = nil, @stylized : Bool = true)
     end
 
+    # Models load on the World's `Jobs` pool, so adopting a scene with new
+    # models doesn't stall a frame; entities get their drawables on the frame
+    # the load finishes. Without worker threads loading runs inline.
     def build(world : Garnet::World) : Nil
+      @world = world
       world.on_add(Components::Model3D) { |entity, model| sync_model(entity, model) }
       world.on_remove(Components::Model3D) { |entity, _| @loaded.delete(entity.object_id) }
       world.schedule.add(:prepare_render, order: -48, name: "garnet.model3d.sync") do |w, _|
@@ -87,21 +94,38 @@ class Garnet::Scene
     def close(world : Garnet::World) : Nil
       @loaded.clear
       @cache.clear
+      @loading.clear
+      @missing.clear
+      @world = nil
+    end
+
+    # The draws of *asset*, once loaded; starts loading it otherwise.
+    private def draws(asset : String) : Array(Garnet::Graphics::Draw3D)?
+      if cached = @cache[asset]?
+        return cached
+      end
+      return if @missing.includes?(asset)
+      loader = @loader || return
+      future = @loading[asset] ||= begin
+        stylized = @stylized
+        jobs = @world.try(&.jobs) || Garnet::Jobs.shared
+        jobs.submit do
+          loader.call(asset).try { |loaded| stylized ? loaded.map { |draw| Model3DLoaderPlugin.stylized(draw) } : loaded }
+        end
+      end
+      return unless future.done?
+      @loading.delete(asset)
+      if loaded = future.wait
+        @cache[asset] = loaded
+      else
+        @missing << asset
+        nil
+      end
     end
 
     private def sync_model(entity : Garnet::Entity, model : Components::Model3D) : Nil
       return if entity.dead? || model.asset.empty?
-      draws = @cache[model.asset]?
-      if draws.nil?
-        if loader = @loader
-          if loaded = loader.call(model.asset)
-            processed = @stylized ? loaded.map { |draw| apply_stylized_relief(draw) } : loaded
-            @cache[model.asset] = processed
-            draws = processed
-          end
-        end
-      end
-      if d = draws
+      if d = draws(model.asset)
         scaled = if model.scale != 1.0_f32
                    s = Garnet::Math::Mat4.identity.scale(model.scale, model.scale, model.scale)
                    d.map { |draw| Garnet::Graphics::Draw3D.new(draw.mesh, s * draw.transform, material: draw.material, skin: draw.skin) }
@@ -117,7 +141,7 @@ class Garnet::Scene
     # so models with tangent-space normal/height maps receive full directional
     # radiance, derivative TBN normal relief, height micro-shadowing, POM, and
     # PCSS shadows consistent with terrain and foliage.
-    private def apply_stylized_relief(draw : Garnet::Graphics::Draw3D) : Garnet::Graphics::Draw3D
+    def self.stylized(draw : Garnet::Graphics::Draw3D) : Garnet::Graphics::Draw3D
       m = draw.material
       return draw if m.unlit? || !m.program.nil?
       params = Garnet::Graphics::Shaders::StylizedLit::StylizedLitParameters.new
