@@ -114,15 +114,18 @@ class Garnet::Scene
   # `TerrainSampler` and elevated `WalkSurface3D` decks and ramps.
   #
   # `garnet-physics3d-scene` supplies the obstacles from its physics
-  # colliders. Queries are planar: a mover is a vertical column, and a
-  # collider blocks it when any part rises above its feet plus
-  # `step_clearance`.
+  # colliders. Queries are planar: a mover is a vertical column. By default
+  # any collider it overlaps blocks it, whatever its height; with a
+  # `step_clearance`, only colliders rising above the mover's feet plus that
+  # clearance do.
   class CollisionWorld3D
     alias V = Garnet::Math::Vec3
 
     # Height above a mover's feet that colliders must reach to block it, so
-    # floors and curbs below it don't.
-    property step_clearance : Float32 = 0.25_f32
+    # floors and curbs below it don't. `nil` (the default) ignores height,
+    # as authored colliders have always behaved; set it once colliders'
+    # vertical extents match their props.
+    property step_clearance : Float32? = nil
 
     @scene = Garnet::Scene.new
     @legacy = LegacyObstacles.new
@@ -141,11 +144,13 @@ class Garnet::Scene
 
     # Resolves XZ overlap for a moving circle with its feet at *pos* and
     # *radius* against the solid colliders of *world*, sliding along walls.
-    # Colliders lower than `pos.y + step_clearance` don't block.
+    # With a `step_clearance`, colliders lower than `pos.y + step_clearance`
+    # don't block.
     def resolve_xz(world : Garnet::World, pos : V, radius : Float32,
                    *, ignore : Garnet::Entity? = nil, iterations : Int32 = 3) : V
+      above = step_clearance.try { |clearance| pos.y + clearance }
       x, z = obstacles(world).resolve_xz(world, pos.x, pos.z, radius,
-        above: pos.y + step_clearance, ignore: ignore, iterations: iterations)
+        above: above, ignore: ignore, iterations: iterations)
       V.new(x, pos.y, z)
     end
 

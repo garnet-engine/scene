@@ -473,9 +473,11 @@ results are the same, and they still come at once.
 `snapshot`. Ground comes from `TerrainSampler` and `WalkSurface3D`. Solid
 obstacles come from the World's `Obstacles3D` resource, which a collision
 engine installs: `garnet-physics3d-scene` answers from its physics
-colliders. Queries are planar. A mover is a vertical column, and a collider
-blocks it when part of it rises above the mover's feet plus
-`step_clearance` (0.25 by default), so floors and curbs under it don't.
+colliders. Queries are planar. A mover is a vertical column, and any
+collider it overlaps blocks it, whatever its height. Set `step_clearance`
+(for example 0.25) so only colliders rising above the mover's feet plus that
+clearance block, letting it walk over floors and curbs; this needs colliders
+whose heights match their props.
 
 `Components::Collider3D` and `Collision3DPlugin` are deprecated. Without an
 `Obstacles3D` resource, `CollisionWorld3D` still reads `Collider3D`

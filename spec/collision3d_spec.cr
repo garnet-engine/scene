@@ -56,7 +56,7 @@ describe Garnet::Scene::Footprint3D do
 end
 
 describe Garnet::Scene::CollisionWorld3D do
-  it "asks the World's obstacles, with the mover's step clearance" do
+  it "asks the World's obstacles, ignoring height unless given a step clearance" do
     world = Garnet::World.new
     obstacles = FootprintObstacles.new([Garnet::Scene::Footprint3D.circle(0_f32, 0_f32, 1_f32)])
     world.add_resource(obstacles.as(Garnet::Scene::Obstacles3D))
@@ -70,6 +70,10 @@ describe Garnet::Scene::CollisionWorld3D do
     resolved = collision.resolve_xz(world, CV.new(1.2_f32, 2_f32, 0_f32), 0.5_f32)
     resolved.x.should be_close(1.5_f32, 1e-5_f32)
     resolved.y.should eq(2_f32)
+    obstacles.aboves.last.should be_nil
+
+    collision.step_clearance = 0.25_f32
+    collision.resolve_xz(world, CV.new(1.2_f32, 2_f32, 0_f32), 0.5_f32)
     obstacles.aboves.last.should eq(2.25_f32)
 
     collision.snapshot(world).blocked?(0.5_f32, 0_f32, 0.1_f32).should be_true
