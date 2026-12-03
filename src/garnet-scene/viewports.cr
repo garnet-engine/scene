@@ -204,11 +204,13 @@ class Garnet::Scene
   end
 
   # Returns *node*'s screen rectangle (`{x, y, width, height}` in logical
-  # units) from the first reader in its world's `ScreenRects` that knows it,
-  # then its `Components::ScreenRect`, or `nil`.
-  def screen_rect(node : Entity) : Tuple(Float32, Float32, Float32, Float32)?
+  # units) from the first reader in *world*'s `ScreenRects` that knows it,
+  # then its `Components::ScreenRect`, or `nil`. *world* defaults to the
+  # node's own; pass the camera's world for a node outside any world, such
+  # as a UI tree the game did not adopt.
+  def screen_rect(node : Entity, world : World? = node.world) : Tuple(Float32, Float32, Float32, Float32)?
     return if node.dead?
-    if rect = node.world.try(&.resource?(ScreenRects)).try(&.rect(node))
+    if rect = world.try(&.resource?(ScreenRects)).try(&.rect(node))
       return rect
     end
     if rect = @@legacy_screen_rects.rect(node)
@@ -223,7 +225,7 @@ class Garnet::Scene
   def viewport_rect(camera : Entity, settings : Components::Camera2D | Components::ScreenCamera3D,
                     width : Float32, height : Float32) : Tuple(Float32, Float32, Float32, Float32)?
     rect = if anchor = camera[Components::ViewportAnchor]?
-             Viewports.inset_rect(screen_rect(anchor.node) || return, settings.inset)
+             Viewports.inset_rect(screen_rect(anchor.node, anchor.node.world || camera.world) || return, settings.inset)
            else
              settings.viewport_rect(width, height)
            end
