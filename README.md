@@ -204,6 +204,14 @@ camera), for speech bubbles, health bars or hit sparks.
 picking, and `scene.view_projection_3d(camera)` the matrix both use. They
 read the camera's World `Screen` resource unless a `Screen` is passed.
 
+To draw a 3D root yourself, `scene.draw_3d(canvas, root, camera, target, rect)`
+records it with the camera's `PostProcess3D` stack (skybox, bloom,
+depth-of-field, tone map, vignette, ColorLUT, FXAA). Pass
+`debug_view: Graphics::DebugView3D::Normals` (or `Wireframe`, `Albedo`,
+`Depth`, `Overdraw`, `ShadowCascades`) to show a debug view instead: the
+frame carries the view and the post stack is skipped, so the raw debug image
+renders straight into *target*.
+
 To show a 3D view inside UI geometry instead (where UI panels must draw
 behind and in front of it), keep using a `View3D` node in the UI tree.
 
