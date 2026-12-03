@@ -71,6 +71,7 @@ Plugin systems, all named for `schedule.enable`/`disable`:
 | `scene.camera_follow` | `PostUpdate` | `CAMERA_FOLLOW_ORDER` (-900) |
 | `scene.camera_bounds` | `PostUpdate` | `CAMERA_BOUNDS_ORDER` (-800) |
 | `scene.camera_shake` | `PostUpdate` | `CAMERA_SHAKE_ORDER` (-700) |
+| `scene.camera_shake3d` | `PostUpdate` | `CAMERA_SHAKE_ORDER` (-700) |
 | `scene.extract` | `PrepareRender` | `EXTRACT_ORDER` (0) |
 
 Gameplay that reads `GlobalTransform` should run in `PostUpdate` after
@@ -78,6 +79,14 @@ Gameplay that reads `GlobalTransform` should run in `PostUpdate` after
 `Components::ScreenSpace` so cameras skip them, and 3D roots with
 `Components::Scene3DRoot` (see [3D cameras on screen](#3d-cameras-on-screen)).
 `Scene::TransformPlugin` installs only transform propagation.
+
+**Time scale.** `World#time_scale` (from `garnet-ecs`) slows, freezes or
+hit-stops the world. Sprite animation, camera follow and the other
+`PostUpdate`/`Update` systems receive the scaled delta, and so do the 3D
+particle (`garnet.particles3d.update`) and foliage wind
+(`garnet.foliage3d.sync`) updates, though they run in `PrepareRender`. Both
+camera shake systems run on unscaled time, so a camera keeps shaking through
+a hit-stop. Extraction and rendering never depend on the delta.
 
 ### Coordinate conventions
 
@@ -196,6 +205,29 @@ The scene renders at the viewport's framebuffer pixel size unless *target*
 fixes a resolution. *clear_color* fills the viewport behind the first pass
 (and sets the frame clear color for a full-screen camera). Shadow cameras
 and other `Camera3D`s without `ScreenCamera3D` are not drawn.
+
+`CameraShake3D` shakes a `Camera3D` the way `CameraShake` shakes a 2D
+camera, with Perlin noise per axis:
+
+```crystal
+camera << S::CameraShake3D.new(recovery: 1.second,
+  translation: Vec3.new(0.25, 0.25, 0),     # max right/up/back offset, world units
+  rotation: Vec3.new(0.02, 0.02, 0.04),     # max pitch/yaw/roll, radians
+  frequency: 15, exponent: 2, seed: 7)
+camera.mut(S::CameraShake3D).add_trauma(0.5)
+camera.mut(S::CameraShake3D).add_shake(0.8, recovery: 300.milliseconds, axes: Vec3.new(1, 1, 0.2))
+```
+
+Trauma decays linearly over `recovery`, and the shake amount is trauma raised
+to `exponent`. `add_shake` stacks another shake with its own trauma, decay,
+amplitudes and frequency (defaulting to the base layer's; `axes` scales them
+per axis); stacked offsets add up, and each shake is dropped when its trauma
+runs out. The same seed and the same calls give the same motion. The offset
+is applied in camera space when rendering and picking
+(`scene.camera_world_3d(camera)`, used by `view_projection_3d`,
+`world_to_screen_3d` and `screen_to_ray`) and never written to the camera's
+`Transform3D`. Shadow cameras don't shake. `Scene.camera_3d(..., shake: true)`
+adds one with the defaults.
 
 `scene.world_to_screen_3d(camera, point)` projects a world point to logical
 screen coordinates through the camera's on-screen viewport (`nil` behind the

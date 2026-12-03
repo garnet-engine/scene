@@ -623,7 +623,8 @@ class Garnet::Scene
         @built.delete(entity.object_id)
         @pending.delete(entity.object_id)
       end
-      world.schedule.add(:prepare_render, order: -40, name: "garnet.foliage3d.sync") do |w, seconds|
+      # Wind sway follows the world's time scale.
+      world.schedule.add(:prepare_render, order: -40, name: "garnet.foliage3d.sync", delta: :scaled) do |w, seconds|
         @elapsed += seconds
         sync_environment_uniforms(w)
         attach_finished

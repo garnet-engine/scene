@@ -498,7 +498,7 @@ class Garnet::Scene
       raise ArgumentError.new("3D scene and camera must belong to the same World")
     end
     settings = camera[S::Camera3D]? || raise ArgumentError.new("3D camera entity requires Camera3D")
-    camera_world = world_transform_3d(camera)
+    camera_world = camera_world_3d(camera)
     view = camera_world.inverse_affine_3d? || raise ArgumentError.new("3D camera transform must be invertible")
     projection = settings.projection(target.width.to_f32 / target.height) * view
     lights = @lights_scratch

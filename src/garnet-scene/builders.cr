@@ -95,7 +95,7 @@ class Garnet::Scene
 
   # Builds a 3D camera entity at *eye* looking at *target*. Pass *screen*
   # (a `Components::ScreenCamera3D`) to render it to the screen through
-  # `Scene::Plugin`.
+  # `Scene::Plugin`. *shake* adds `CameraShake3D` (`true` for the defaults).
   #
   # ```
   # world.adopt(Garnet::Scene.camera_3d(Components::Camera3D.perspective(1.0),
@@ -104,11 +104,16 @@ class Garnet::Scene
   def self.camera_3d(camera : Components::Camera3D, *, eye : Garnet::Math::Vec3,
                      target : Garnet::Math::Vec3 = Garnet::Math::Vec3.new(0_f32, 0_f32, 0_f32),
                      up : Garnet::Math::Vec3 = Garnet::Math::Vec3.new(0_f32, 1_f32, 0_f32), name : String? = nil,
-                     screen : Components::ScreenCamera3D? = nil) : Entity
+                     screen : Components::ScreenCamera3D? = nil,
+                     shake : Bool | Components::CameraShake3D = false) : Entity
     entity = Entity.new
     entity << Garnet::Name.new(name) if name
     entity << camera
     entity << screen if screen
+    case shake
+    when Components::CameraShake3D then entity << shake
+    when true                      then entity << Components::CameraShake3D.new
+    end
     entity << Components::Transform3D.look_at(eye, target, up)
     entity
   end
