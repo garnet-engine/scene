@@ -4,10 +4,36 @@ require "../src/garnet-scene"
 private alias WS = Garnet::Scene::Components
 private alias WV = Garnet::Math::Vec3
 
+# One fixed box footprint, as a collision engine would report a rock.
+private class RockObstacles < Garnet::Scene::Obstacles3D
+  ROCK = Garnet::Scene::Footprint3D.new(3_f32, 0_f32, 1.5_f32, 1.5_f32)
+
+  def blocked?(world : Garnet::World, x : Float32, z : Float32, radius : Float32, *,
+               above : Float32? = nil, ignore : Garnet::Entity? = nil) : Bool
+    ROCK.overlaps?(x, z, radius)
+  end
+
+  def resolve_xz(world : Garnet::World, x : Float32, z : Float32, radius : Float32, *,
+                 above : Float32? = nil, ignore : Garnet::Entity? = nil,
+                 iterations : Int32 = 3) : Tuple(Float32, Float32)
+    px, pz = ROCK.pushout(x, z, radius)
+    {x + px, z + pz}
+  end
+
+  def footprints(world : Garnet::World) : Array(Garnet::Scene::Footprint3D)
+    [ROCK]
+  end
+
+  def signature(world : Garnet::World) : UInt64
+    1_u64
+  end
+end
+
 # A hilly terrain, a box collider and a meadow over both.
 private def meadow_world : Garnet::World
   world = Garnet::World.new
-  world.add_plugin(Garnet::Scene::Collision3DPlugin.new)
+  world.add_resource(RockObstacles.new.as(Garnet::Scene::Obstacles3D))
+  world.add_resource(Garnet::Scene::CollisionWorld3D.new)
   world.add_plugin(Garnet::Scene::Terrain3DPlugin.new)
   world.add_plugin(Garnet::Scene::Foliage3DPlugin.new)
   heights = (0...(9 * 9)).map { |index| ((index % 9) * 0.25 + (index // 9) * 0.1).to_f32 }
@@ -15,10 +41,6 @@ private def meadow_world : Garnet::World
   terrain << WS::Transform3D.new(position: WV.new(1_f32, 0.5_f32, -2_f32))
   terrain << WS::Terrain3D.new(width: 20_f32, depth: 20_f32, columns: 9, rows: 9, heights: heights)
   world.adopt(terrain)
-  rock = Garnet::Entity.new
-  rock << WS::Transform3D.new(position: WV.new(3_f32, 0_f32, 0_f32))
-  rock << WS::Collider3D.new(shape: :box, half_extents: WV.new(1.5_f32, 1_f32, 1.5_f32))
-  world.adopt(rock)
   world
 end
 

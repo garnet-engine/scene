@@ -80,16 +80,12 @@ describe Garnet::Scene::CollisionWorld3D do
     collision.signature(world).should eq(obstacles.signature(world))
   end
 
-  it "falls back to Collider3D footprints without an obstacles resource" do
+  it "blocks nothing without an obstacles resource" do
     world = Garnet::World.new
-    rock = world.spawn(CS::Transform3D.new(position: CV.new(3_f32, 0_f32, 0_f32)),
-      CS::Collider3D.box(1_f32, 1_f32, 1_f32))
     collision = Garnet::Scene::CollisionWorld3D.new
-    collision.blocked?(world, 3.5_f32, 0_f32, 0.2_f32).should be_true
-    collision.blocked?(world, 3.5_f32, 0_f32, 0.2_f32, ignore: rock).should be_false
-    collision.resolve_xz(world, CV.new(3.9_f32, 0_f32, 0_f32), 0.2_f32).x.should be_close(4.2_f32, 1e-5_f32)
-    before = collision.signature(world)
-    rock << CS::Transform3D.new(position: CV.new(6_f32, 0_f32, 0_f32))
-    collision.signature(world).should_not eq(before)
+    collision.blocked?(world, 0_f32, 0_f32, 1_f32).should be_false
+    collision.resolve_xz(world, CV.new(1_f32, 2_f32, 3_f32), 0.5_f32).should eq(CV.new(1_f32, 2_f32, 3_f32))
+    collision.snapshot(world).footprints.should be_empty
+    collision.signature(world).should eq(0_u64)
   end
 end
