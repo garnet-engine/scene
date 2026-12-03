@@ -270,11 +270,44 @@ describe "Camera2D fitting and anchoring" do
     # zoom 4: world (0, 0) lands 20 units left and up of the viewport's centre (60, 54)
     first_origin(clip.content).should eq({40_f32, 34_f32})
 
-    reader = Garnet::Scene.register_screen_rect(Extent2D) { |extent| {1_f32, 2_f32, extent.width, extent.height} }
-    other = Garnet::Entity.new
-    other << Extent2D.new(8, 6)
+    reader = Garnet::Scene.screen_rects(world).register(Extent2D) { |extent| {1_f32, 2_f32, extent.width, extent.height} }
+    other = world.spawn(Extent2D.new(8, 6))
     Garnet::Scene.new.screen_rect(other).should eq({1_f32, 2_f32, 8_f32, 6_f32})
     reader.should be_a(Garnet::Scene::ScreenRectReader)
+  end
+
+  it "anchors to a node outside the world through the camera world's readers" do
+    world = plugin_world(200, 100)
+    world.adopt(Garnet::Scene.sprite(region, at: {0, 0}))
+    panel = Garnet::Entity.new
+    panel << Extent2D.new(60, 40)
+    world.adopt(Garnet::Scene.camera(anchor: panel, fit: {0, 0, 10, 10}))
+    world.frame(0.016_f32)
+    world.resource(Garnet::Scene::RenderQueue).entries.should be_empty
+    Garnet::Scene.screen_rects(world).register(Extent2D) { |extent| {30_f32, 34_f32, extent.width, extent.height} }
+    world.frame(0.016_f32)
+    clip = world.resource(Garnet::Scene::RenderQueue).entries[0].drawing[0].as(PG::RectangleClipOp)
+    clip.rectangle.width.should eq(60_f32)
+    clip.transform.transform(0_f32, 0_f32).should eq({30_f32, 34_f32})
+  end
+
+  it "keeps screen-rectangle readers separate per world" do
+    first = Garnet::World.new
+    second = Garnet::World.new
+    Garnet::Scene.screen_rects(first).register(Extent2D) { |extent| {1_f32, 2_f32, extent.width, extent.height} }
+    Garnet::Scene.screen_rects(second).register(Extent2D) { |extent| {5_f32, 6_f32, extent.width, extent.height} }
+    scene = Garnet::Scene.new
+    a = first.spawn(Extent2D.new(8, 6))
+    b = second.spawn(Extent2D.new(8, 6))
+    scene.screen_rect(a).should eq({1_f32, 2_f32, 8_f32, 6_f32})
+    scene.screen_rect(b).should eq({5_f32, 6_f32, 8_f32, 6_f32})
+    detached = Garnet::Entity.new
+    detached << Extent2D.new(8, 6)
+    scene.screen_rect(detached).should be_nil
+    scene.screen_rect(detached, second).should eq({5_f32, 6_f32, 8_f32, 6_f32})
+    third = Garnet::World.new
+    scene.screen_rect(third.spawn(Extent2D.new(8, 6))).should be_nil
+    scene.screen_rect(third.spawn(PS::ScreenRect.new(3, 4, 5, 6))).should eq({3_f32, 4_f32, 5_f32, 6_f32})
   end
 end
 

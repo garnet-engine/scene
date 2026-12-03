@@ -170,9 +170,10 @@ world.spawn(Camera2D.new(inset: {0, 102, 0, 0}, fit: {-18, 0, 676, 418}, align: 
 
 `Components::ViewportAnchor.new(node)` replaces the fractional viewport with
 a node's rectangle on screen (insets still apply). The rectangle comes from
-the node's `Components::ScreenRect` or from a reader registered with
-`Scene.register_screen_rect(Type) { |component| {x, y, w, h} or nil }`.
-`UI::Plugin` registers `UI::Bounds`, so a UI node's laid-out rectangle works
+a reader in the node's world's `Scene::ScreenRects` resource, registered with
+`Scene.screen_rects(world).register(Type) { |component| {x, y, w, h} or nil }`,
+or from the node's `Components::ScreenRect`. Each world keeps its own
+readers. `UI::Plugin` registers `UI::Bounds` in its world, so a UI node's laid-out rectangle works
 directly. The camera draws nothing until the rectangle is known.
 `scene.screen_rect(node)` returns it.
 
@@ -282,10 +283,12 @@ until the range changes.
 Extraction runs through a registry of drawable extractors. The built-in
 components (`Picture`, `View3D`, `Drawable`, `MeshDrawable`, `Sprite`,
 `Surface`, `Pattern`, `TileMap`, orders 0–700) use the same mechanism, so
-games and other shards can add their own:
+games and other shards can add their own. Each `Scene` owns its registry
+(there is no process-wide one), so register on the scene that extracts the
+world, such as `Scene::Plugin#scene`:
 
 ```crystal
-Garnet::Scene.register_drawable(Healthbar, order: 800) do |entity, bar, transform, output|
+plugin.scene.register_drawable(Healthbar, order: 800) do |entity, bar, transform, output|
   output << Garnet::Graphics::PrimitiveOp.new(bar.primitive, transform)
 end
 ```
@@ -294,9 +297,8 @@ The block receives the entity, its component, its output transform (view
 included) and a `Scene::DrawContext`. Append operations with `<<`; use
 `output.visible_bounds` to cull, and `output.capture(viewport_entity)` or
 `output.extract_3d(...)` for nested content with dependency-cycle checks.
-`scene.register_drawable` registers for one `Scene` only, and closing the
-returned `DrawableExtractor` unregisters it. `Scene.register_drawable_3d`
-does the same for 3D extraction (`MeshDrawable3D`, `Drawables3D`, `Plane2D`
+Closing the returned `DrawableExtractor` unregisters it.
+`scene.register_drawable_3d` does the same for 3D extraction (`MeshDrawable3D`, `Drawables3D`, `Plane2D`
 and `Sprite` are built in); its `DrawContext3D#<<` culls `Draw3D`s against the
 view.
 

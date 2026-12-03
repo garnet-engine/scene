@@ -12,9 +12,9 @@ class Garnet::Scene
     # a fraction of the screen, for example a UI panel the game is shown in.
     #
     # The rectangle comes from the first screen-rectangle reader that knows
-    # the node: its `ScreenRect` component, or a reader added with
-    # `Scene.register_screen_rect` (for example for a UI layout's published
-    # bounds). Until one does, the camera draws nothing.
+    # the node: a reader in its world's `Scene::ScreenRects` resource (for
+    # example for a UI layout's published bounds), or its `ScreenRect`
+    # component. Until one does, the camera draws nothing.
     #
     # ```
     # camera << ViewportAnchor.new(board_panel)
@@ -154,38 +154,69 @@ class Garnet::Scene
     end
   end
 
-  @@screen_rects = [
-    TypedScreenRect(Components::ScreenRect).new(->(rect : Components::ScreenRect) { rect.rect.as(Tuple(Float32, Float32, Float32, Float32)?) }).as(ScreenRectReader),
-  ]
-
-  # Registers how `Components::ViewportAnchor` reads the screen rectangle
-  # (`{x, y, width, height}` in logical units) of a node carrying a *type*
-  # component, such as the bounds a UI layout publishes. The block returns
-  # `nil` while the rectangle is unknown. Registering a type again replaces
-  # its reader; later registrations are consulted first, and
-  # `Components::ScreenRect` is built in.
+  # A `World`'s screen-rectangle readers for `Components::ViewportAnchor`.
+  # Plugins register readers into their world's resource, so two worlds in
+  # one process keep separate registrations. `Components::ScreenRect` is
+  # always read, after every registered reader.
   #
   # ```
-  # Garnet::Scene.register_screen_rect(UI::Bounds) do |bounds|
-  #   bounds.rect.get.try { |rect| {rect.x, rect.y, rect.width, rect.height} }
+  # Garnet::Scene.screen_rects(world).register(UI::Bounds) do |bounds|
+  #   bounds.rect.try { |rect| {rect.x, rect.y, rect.width, rect.height} }
   # end
   # ```
+  class ScreenRects
+    @readers = [] of ScreenRectReader
+
+    # Registers how the screen rectangle (`{x, y, width, height}` in logical
+    # units) of a node carrying a *type* component is read, such as the
+    # bounds a UI layout publishes. The block returns `nil` while the
+    # rectangle is unknown. Registering a type again replaces its reader;
+    # later registrations are consulted first.
+    def register(type : T.class, &block : T -> Tuple(Float32, Float32, Float32, Float32)?) : ScreenRectReader forall T
+      reader = TypedScreenRect(T).new(block)
+      @readers.reject!(TypedScreenRect(T))
+      @readers.unshift(reader)
+      reader
+    end
+
+    # Returns *node*'s rectangle from the first registered reader that knows
+    # it, or `nil` (without consulting `Components::ScreenRect`).
+    def rect(node : Entity) : Tuple(Float32, Float32, Float32, Float32)?
+      @readers.each do |reader|
+        if rect = reader.rect(node)
+          return rect
+        end
+      end
+    end
+  end
+
+  # *world*'s `ScreenRects` resource, added on first use.
+  def self.screen_rects(world : World) : ScreenRects
+    world.resource(ScreenRects) { ScreenRects.new }
+  end
+
+  @@legacy_screen_rects = ScreenRects.new
+
+  # Registers a screen-rectangle reader for every world.
+  @[Deprecated("Register into the world's resource: `Garnet::Scene.screen_rects(world).register(type) { ... }`")]
   def self.register_screen_rect(type : T.class, &block : T -> Tuple(Float32, Float32, Float32, Float32)?) : ScreenRectReader forall T
-    reader = TypedScreenRect(T).new(block)
-    @@screen_rects.reject!(TypedScreenRect(T))
-    @@screen_rects.unshift(reader)
-    reader
+    @@legacy_screen_rects.register(type, &block)
   end
 
   # Returns *node*'s screen rectangle (`{x, y, width, height}` in logical
-  # units) from the first registered reader that knows it, or `nil`.
-  def screen_rect(node : Entity) : Tuple(Float32, Float32, Float32, Float32)?
+  # units) from the first reader in *world*'s `ScreenRects` that knows it,
+  # then its `Components::ScreenRect`, or `nil`. *world* defaults to the
+  # node's own; pass the camera's world for a node outside any world, such
+  # as a UI tree the game did not adopt.
+  def screen_rect(node : Entity, world : World? = node.world) : Tuple(Float32, Float32, Float32, Float32)?
     return if node.dead?
-    @@screen_rects.each do |reader|
-      if rect = reader.rect(node)
-        return rect
-      end
+    if rect = world.try(&.resource?(ScreenRects)).try(&.rect(node))
+      return rect
     end
+    if rect = @@legacy_screen_rects.rect(node)
+      return rect
+    end
+    node[Components::ScreenRect]?.try(&.rect)
   end
 
   # Returns *camera*'s viewport in logical units for a *width* by *height*
@@ -194,7 +225,7 @@ class Garnet::Scene
   def viewport_rect(camera : Entity, settings : Components::Camera2D | Components::ScreenCamera3D,
                     width : Float32, height : Float32) : Tuple(Float32, Float32, Float32, Float32)?
     rect = if anchor = camera[Components::ViewportAnchor]?
-             Viewports.inset_rect(screen_rect(anchor.node) || return, settings.inset)
+             Viewports.inset_rect(screen_rect(anchor.node, anchor.node.world || camera.world) || return, settings.inset)
            else
              settings.viewport_rect(width, height)
            end

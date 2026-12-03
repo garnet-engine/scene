@@ -43,21 +43,40 @@ describe "Scene drawable registry" do
     scene.extract(root).size.should eq(1)
   end
 
-  it "registers globally for every scene and supports 3D drawables" do
-    registration = Garnet::Scene.register_drawable_3d(Marker3D) do |_entity, _marker, transform, output|
+  it "registers 3D drawables per scene" do
+    scene = Garnet::Scene.new
+    registration = scene.register_drawable_3d(Marker3D) do |_entity, _marker, transform, output|
       output << DG::Draw3D.new(DG::Mesh3D::PLANE, transform, material: DG::Material3D.new)
     end
-    begin
-      world = Garnet::World.new
-      root = world.create
-      camera = world.spawn(DS::Camera3D.orthographic(10), DS::Transform3D.new(0, 0, 6), parent: root)
-      world.spawn(Marker3D.new, DS::Transform3D.new(1, 0, 0), parent: root)
-      frame = Garnet::Scene.new.extract_3d(root, camera, DG::RenderTarget.new(32, 32))
-      frame.draws.size.should eq(1)
-      frame.draws[0].transform[0, 3].should eq(1_f32)
-    ensure
-      registration.close
+    world = Garnet::World.new
+    root = world.create
+    camera = world.spawn(DS::Camera3D.orthographic(10), DS::Transform3D.new(0, 0, 6), parent: root)
+    world.spawn(Marker3D.new, DS::Transform3D.new(1, 0, 0), parent: root)
+    frame = scene.extract_3d(root, camera, DG::RenderTarget.new(32, 32))
+    frame.draws.size.should eq(1)
+    frame.draws[0].transform[0, 3].should eq(1_f32)
+    Garnet::Scene.new.extract_3d(root, camera, DG::RenderTarget.new(32, 32)).draws.should be_empty
+    registration.close
+    scene.extract_3d(root, camera, DG::RenderTarget.new(32, 32)).draws.should be_empty
+  end
+
+  it "keeps drawables separate between two worlds' scene plugins" do
+    worlds = {Garnet::World.new, Garnet::World.new}
+    plugins = worlds.map do |world|
+      plugin = Garnet::Scene::Plugin.new
+      world.add_plugin(plugin)
+      plugin
     end
+    sizes = [] of Float32
+    plugins[0].scene.register_drawable(Marker) do |_entity, marker, transform, output|
+      sizes << marker.size
+      output << DG::PrimitiveOp.new(DG::RectangleClip.new(marker.size, marker.size), transform)
+    end
+    worlds.each_with_index { |world, index| world.spawn(Marker.new(index + 1), DS::Transform.new) }
+    worlds.each(&.frame(0.016_f32))
+    sizes.should eq([1_f32])
+    worlds[0].resource(Garnet::Scene::RenderQueue).entries.sum(&.drawing.size).should eq(1)
+    worlds[1].resource(Garnet::Scene::RenderQueue).entries.sum(&.drawing.size).should eq(0)
   end
 
   it "sorts children only by Z and keeps insertion order otherwise" do

@@ -1,6 +1,6 @@
 class Garnet::Scene
   # Output and services handed to a 2D drawable extractor registered with
-  # `Scene.register_drawable`.
+  # `Scene#register_drawable`.
   #
   # Append operations with `#<<`. Operation transforms are in output
   # coordinates: use the `transform` the extractor receives, which already
@@ -86,7 +86,7 @@ class Garnet::Scene
   end
 
   # Output and services handed to a 3D drawable extractor registered with
-  # `Scene.register_drawable_3d`.
+  # `Scene#register_drawable_3d`.
   class DrawContext3D
     # Projection from world space to clip space for culling.
     getter projection : Garnet::Math::Mat4
@@ -204,47 +204,39 @@ class Garnet::Scene
     end
   end
 
-  @@drawables : Array(DrawableExtractor2D)? = nil
-  @@drawables_3d : Array(DrawableExtractor3D)? = nil
-  @drawables = [] of DrawableExtractor2D
-  @drawables_3d = [] of DrawableExtractor3D
+  # This scene's extractors, built-ins first, kept in ascending order.
+  # Built lazily so scenes used only for transforms allocate none.
+  @drawables : Array(DrawableExtractor2D)? = nil
+  @drawables_3d : Array(DrawableExtractor3D)? = nil
 
-  # Registers a 2D extractor for component *type* for every `Scene`.
+  # Registers a 2D extractor for component *type* on this scene. The scene
+  # owns its extraction pass, so registrations reach every world this scene
+  # extracts and no other scene; register on `Scene::Plugin#scene` to draw a
+  # component in a world.
   #
   # The block receives the entity, its component, its output transform (view
   # included) and a `DrawContext` to append operations to. Extractors run in
   # ascending *order*; built-in drawables use orders 0–700. Children draw
-  # after all of an entity's own drawables.
+  # after all of an entity's own drawables. Close the returned extractor to
+  # unregister it.
   #
   # ```
-  # Garnet::Scene.register_drawable(Healthbar) do |entity, bar, transform, output|
+  # scene.register_drawable(Healthbar) do |entity, bar, transform, output|
   #   output << Garnet::Graphics::PrimitiveOp.new(bar.primitive, transform)
   # end
   # ```
-  def self.register_drawable(type : T.class, order : Int32 = 1000,
-                             &block : Entity, T, Garnet::Math::Mat4, DrawContext -> Nil) : DrawableExtractor forall T
-    insert(global_drawables, TypedDrawable(T).new(order, block))
-  end
-
-  # Registers a 2D extractor for *type* on this scene instance only.
   def register_drawable(type : T.class, order : Int32 = 1000,
                         &block : Entity, T, Garnet::Math::Mat4, DrawContext -> Nil) : DrawableExtractor forall T
-    Scene.insert(@drawables, TypedDrawable(T).new(order, block))
+    Scene.insert(drawables_2d, TypedDrawable(T).new(order, block))
   end
 
-  # Registers a 3D extractor for component *type* for every `Scene`.
+  # Registers a 3D extractor for component *type* on this scene.
   #
   # The block receives the entity, its component, its world (or billboarded)
   # matrix and a `DrawContext3D`; append `Graphics::Draw3D` values with `<<`.
-  def self.register_drawable_3d(type : T.class, order : Int32 = 1000,
-                                &block : Entity, T, Garnet::Math::Mat4, DrawContext3D -> Nil) : DrawableExtractor forall T
-    insert(global_drawables_3d, TypedDrawable3D(T).new(order, block))
-  end
-
-  # Registers a 3D extractor for *type* on this scene instance only.
   def register_drawable_3d(type : T.class, order : Int32 = 1000,
                            &block : Entity, T, Garnet::Math::Mat4, DrawContext3D -> Nil) : DrawableExtractor forall T
-    Scene.insert(@drawables_3d, TypedDrawable3D(T).new(order, block))
+    Scene.insert(drawables_3d, TypedDrawable3D(T).new(order, block))
   end
 
   # :nodoc:
@@ -255,20 +247,18 @@ class Garnet::Scene
     extractor
   end
 
-  # :nodoc:
-  def self.global_drawables : Array(DrawableExtractor2D)
-    @@drawables ||= begin
+  private def drawables_2d : Array(DrawableExtractor2D)
+    @drawables ||= begin
       list = [] of DrawableExtractor2D
-      register_builtin_drawables(list)
+      Scene.register_builtin_drawables(list)
       list
     end
   end
 
-  # :nodoc:
-  def self.global_drawables_3d : Array(DrawableExtractor3D)
-    @@drawables_3d ||= begin
+  private def drawables_3d : Array(DrawableExtractor3D)
+    @drawables_3d ||= begin
       list = [] of DrawableExtractor3D
-      register_builtin_drawables_3d(list)
+      Scene.register_builtin_drawables_3d(list)
       list
     end
   end
@@ -279,27 +269,22 @@ class Garnet::Scene
   # Active extractors for a pass over *world*, in order.
   # :nodoc:
   def active_drawables(world : World?) : Array(DrawableExtractor2D)
-    merge(Scene.global_drawables, @drawables, world, @active_drawables_2d)
+    select_active(drawables_2d, world, @active_drawables_2d)
   end
 
   # :nodoc:
   def active_drawables_3d(world : World?) : Array(DrawableExtractor3D)
-    merge(Scene.global_drawables_3d, @drawables_3d, world, @active_drawables_3d)
+    select_active(drawables_3d, world, @active_drawables_3d)
   end
 
-  private def merge(global : Array(E), local : Array(E), world : World?, result : Array(E)) : Array(E) forall E
+  private def select_active(list : Array(E), world : World?, result : Array(E)) : Array(E) forall E
     result.clear
-    global.each { |extractor| result << extractor if !extractor.closed? && extractor.present?(world) }
-    unless local.empty?
-      local.each { |extractor| result << extractor if !extractor.closed? && extractor.present?(world) }
-      sorted = result.each_with_index.to_a.sort_by! { |(extractor, index)| {extractor.order, index} }
-      result.clear
-      sorted.each { |(extractor, _)| result << extractor }
-    end
+    list.each { |extractor| result << extractor if !extractor.closed? && extractor.present?(world) }
     result
   end
 
-  private def self.register_builtin_drawables(list : Array(DrawableExtractor2D)) : Nil
+  # :nodoc:
+  protected def self.register_builtin_drawables(list : Array(DrawableExtractor2D)) : Nil
     insert(list, TypedDrawable(Graphics::Components::Picture).new(0, ->(_entity : Entity, picture : Graphics::Components::Picture, transform : Garnet::Math::Mat4, output : DrawContext) {
       output << Graphics::PictureOp.new(picture.drawing, transform)
       nil
@@ -352,7 +337,8 @@ class Garnet::Scene
     material
   end
 
-  private def self.register_builtin_drawables_3d(list : Array(DrawableExtractor3D)) : Nil
+  # :nodoc:
+  protected def self.register_builtin_drawables_3d(list : Array(DrawableExtractor3D)) : Nil
     insert(list, TypedDrawable3D(Components::MeshDrawable3D).new(0, ->(entity : Entity, drawable : Components::MeshDrawable3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
       material = entity_material(entity, 0, drawable.material)
       output << Graphics::Draw3D.new(drawable.mesh, transform, material: material, highlighted: output.highlighted?)
