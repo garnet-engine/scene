@@ -59,7 +59,7 @@ describe "3D world snapshots and background preparation" do
     again = Garnet::Scene::Foliage3DPlugin.scatter(field, WV.new(1_f32, 0_f32, -2_f32), terrain, colliders)
     first.positions.should eq(again.positions)
     first.indices.size.should eq(first.positions.size // 3 // 4 * 6)
-    open = Garnet::Scene::Foliage3DPlugin.scatter(field, WV.new(1_f32, 0_f32, -2_f32), terrain, Garnet::Scene::CollisionSnapshot.new([] of Tuple(Garnet::Math::Mat4, WS::Collider3D)))
+    open = Garnet::Scene::Foliage3DPlugin.scatter(field, WV.new(1_f32, 0_f32, -2_f32), terrain, Garnet::Scene::CollisionSnapshot.new)
     open.positions.size.should be > first.positions.size
   end
 

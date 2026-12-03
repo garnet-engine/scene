@@ -457,12 +457,29 @@ doesn't stall a frame:
 
 Workers can't touch the World, so these jobs work from snapshots.
 `TerrainSampler#snapshot` and `CollisionWorld3D#snapshot` capture terrains
-and solid colliders as plain data (`TerrainSnapshot`, `CollisionSnapshot`)
+and solid collider footprints as plain data (`TerrainSnapshot`,
+`CollisionSnapshot` of `Footprint3D`s)
 that answer the same height, normal, splat and overlap queries. Sampling a
 snapshot also avoids a World query for every sample.
 
 Without worker threads (no `-Dpreview_mt`), every job runs inline, so the
 results are the same, and they still come at once.
+
+## Collision
+
+`CollisionWorld3D` answers the movement queries of
+`CharacterController3DPlugin`, `CameraFollow3DPlugin` and the
+`garnet-behaviors` agents: `blocked?`, `resolve_xz`, `sample_ground_y` and
+`snapshot`. Ground comes from `TerrainSampler` and `WalkSurface3D`. Solid
+obstacles come from the World's `Obstacles3D` resource, which a collision
+engine installs: `garnet-physics3d-scene` answers from its physics
+colliders. Queries are planar. A mover is a vertical column, and a collider
+blocks it when part of it rises above the mover's feet plus
+`step_clearance` (0.25 by default), so floors and curbs under it don't.
+
+`Components::Collider3D` and `Collision3DPlugin` are deprecated. Without an
+`Obstacles3D` resource, `CollisionWorld3D` still reads `Collider3D`
+footprints and ignores height, as before.
 
 ## Shared materials
 

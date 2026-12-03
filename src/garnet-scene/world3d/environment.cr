@@ -191,8 +191,8 @@ class Garnet::Scene
     end
 
     # Pure data component describing a wind-animated foliage field (grass blades,
-    # canopy tufts, or underwater seaweed) scattered over terrain while respecting
-    # `Collider3D` exclusions.
+    # canopy tufts, or underwater seaweed) scattered over terrain, leaving out
+    # the footprints of solid colliders (see `CollisionWorld3D#snapshot`).
     struct FoliageField3D < Garnet::Component
       alias Mode = Garnet::Graphics::Materials3D::FoliageMode
 
@@ -593,7 +593,7 @@ class Garnet::Scene
 
   # Swappable behavior plugin that scatters batched wind-animated foliage
   # (`FoliageField3D`) over `TerrainSampler` while automatically excluding
-  # `Collider3D` footprints, and advances `Environment3D` time + player
+  # solid collider footprints, and advances `Environment3D` time + player
   # interactor position each frame.
   class Foliage3DPlugin
     include Garnet::Plugin
@@ -691,16 +691,7 @@ class Garnet::Scene
     end
 
     private def collider_signature(world : Garnet::World) : UInt64
-      hash = 14695981039346656037_u64
-      world.query(Components::Collider3D) do |entity, col|
-        next if entity.dead? || !col.solid?
-        pos = @scene.world_position_3d(entity)
-        hash = (hash ^ entity.object_id) &* 1099511628211_u64
-        hash = (hash ^ (pos.x * 10).round.to_i64.to_u64!) &* 1099511628211_u64
-        hash = (hash ^ (pos.z * 10).round.to_i64.to_u64!) &* 1099511628211_u64
-        hash = (hash ^ col.hash) &* 1099511628211_u64
-      end
-      hash
+      world.resource?(CollisionWorld3D).try(&.signature(world)) || 0_u64
     end
 
     private def attach(entity : Garnet::Entity, field : Components::FoliageField3D, scatter : Scatter) : Nil

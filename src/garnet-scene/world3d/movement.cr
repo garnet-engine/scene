@@ -4,6 +4,10 @@ require "./visuals"
 
 class Garnet::Scene
   module Components
+    # Deprecated: use the physics collider of `garnet-physics3d-scene`
+    # (`Garnet::Physics3D::Scene::Collider`), which `CollisionWorld3D` reads
+    # through `Obstacles3D`.
+    #
     # Pure data component defining a solid or queryable 3D collision volume
     # attached to an entity. Moving or rotating the entity automatically moves
     # and rotates its collider.
@@ -105,48 +109,43 @@ class Garnet::Scene
     end
   end
 
-  # World resource providing XZ collision resolution against `Collider3D`s
-  # (supporting rotated OBB boxes, cylinders, and spheres) and ground height
-  # sampling across `TerrainSampler` + elevated `WalkSurface3D` decks/ramps.
+  # World resource answering movement queries: solid obstacles through the
+  # World's `Obstacles3D` resource, and ground height across
+  # `TerrainSampler` and elevated `WalkSurface3D` decks and ramps.
+  #
+  # `garnet-physics3d-scene` supplies the obstacles from its physics
+  # colliders. Queries are planar: a mover is a vertical column, and a
+  # collider blocks it when any part rises above its feet plus
+  # `step_clearance`.
   class CollisionWorld3D
     alias V = Garnet::Math::Vec3
 
-    @scene = Garnet::Scene.new
+    # Height above a mover's feet that colliders must reach to block it, so
+    # floors and curbs below it don't.
+    property step_clearance : Float32 = 0.25_f32
 
-    # Returns true if a circle at `(x, z)` with *radius* overlaps any solid `Collider3D`.
-    def blocked?(world : Garnet::World, x : Float32, z : Float32, radius : Float32,
-                 *, ignore : Garnet::Entity? = nil) : Bool
-      hit = false
-      world.query(Components::Collider3D) do |entity, col|
-        next if entity.dead? || !col.solid? || entity.same?(ignore)
-        px, pz = pushout_xz(entity, col, x, z, radius)
-        if px != 0_f32 || pz != 0_f32
-          hit = true
-          break
-        end
-      end
-      hit
+    @scene = Garnet::Scene.new
+    @legacy = LegacyObstacles.new
+
+    # The obstacles answering queries for *world*.
+    def obstacles(world : Garnet::World) : Obstacles3D
+      world.resource?(Obstacles3D) || @legacy
     end
 
-    # Resolves XZ overlap for a moving circle at *pos* with *radius* against all
-    # solid `Collider3D` entities in *world* (sliding cleanly along walls).
+    # Returns true if a circle at `(x, z)` with *radius* overlaps a solid
+    # collider. With *above*, only colliders reaching higher than it count.
+    def blocked?(world : Garnet::World, x : Float32, z : Float32, radius : Float32,
+                 *, ignore : Garnet::Entity? = nil, above : Float32? = nil) : Bool
+      obstacles(world).blocked?(world, x, z, radius, above: above, ignore: ignore)
+    end
+
+    # Resolves XZ overlap for a moving circle with its feet at *pos* and
+    # *radius* against the solid colliders of *world*, sliding along walls.
+    # Colliders lower than `pos.y + step_clearance` don't block.
     def resolve_xz(world : Garnet::World, pos : V, radius : Float32,
                    *, ignore : Garnet::Entity? = nil, iterations : Int32 = 3) : V
-      x = pos.x
-      z = pos.z
-      iterations.times do
-        moved = false
-        world.query(Components::Collider3D) do |entity, col|
-          next if entity.dead? || !col.solid? || entity.same?(ignore)
-          px, pz = pushout_xz(entity, col, x, z, radius)
-          if px != 0_f32 || pz != 0_f32
-            x += px
-            z += pz
-            moved = true
-          end
-        end
-        break unless moved
-      end
+      x, z = obstacles(world).resolve_xz(world, pos.x, pos.z, radius,
+        above: pos.y + step_clearance, ignore: ignore, iterations: iterations)
       V.new(x, pos.y, z)
     end
 
@@ -179,85 +178,91 @@ class Garnet::Scene
       best || current_y || 0_f32
     end
 
-    # The solid colliders of *world* as a `CollisionSnapshot`, which answers
-    # `blocked?` like this resource without touching the World.
+    # The solid colliders' footprints as a `CollisionSnapshot`, which
+    # answers `blocked?` without touching the World.
     def snapshot(world : Garnet::World) : CollisionSnapshot
-      shapes = [] of Tuple(Garnet::Math::Mat4, Components::Collider3D)
-      world.query(Components::Collider3D) do |entity, col|
-        next if entity.dead? || !col.solid?
-        shapes << {@scene.world_transform_3d(entity), col}
+      CollisionSnapshot.new(obstacles(world).footprints(world))
+    end
+
+    # Changes whenever the solid colliders' footprints change.
+    def signature(world : Garnet::World) : UInt64
+      obstacles(world).signature(world)
+    end
+  end
+
+  # `Obstacles3D` over the deprecated `Components::Collider3D`, used when no
+  # collision engine installs obstacles. Queries ignore height, as before.
+  class LegacyObstacles < Obstacles3D
+    @scene = Garnet::Scene.new
+
+    def blocked?(world : Garnet::World, x : Float32, z : Float32, radius : Float32, *,
+                 above : Float32? = nil, ignore : Garnet::Entity? = nil) : Bool
+      hit = false
+      each_footprint(world, ignore) do |footprint|
+        if footprint.overlaps?(x, z, radius)
+          hit = true
+          break
+        end
       end
-      CollisionSnapshot.new(shapes)
+      hit
     end
 
-    private def pushout_xz(entity : Garnet::Entity, col : Components::Collider3D,
-                           x : Float32, z : Float32, radius : Float32) : Tuple(Float32, Float32)
-      CollisionWorld3D.pushout_xz(@scene.world_transform_3d(entity), col, x, z, radius)
+    def resolve_xz(world : Garnet::World, x : Float32, z : Float32, radius : Float32, *,
+                   above : Float32? = nil, ignore : Garnet::Entity? = nil,
+                   iterations : Int32 = 3) : Tuple(Float32, Float32)
+      iterations.times do
+        moved = false
+        each_footprint(world, ignore) do |footprint|
+          px, pz = footprint.pushout(x, z, radius)
+          if px != 0_f32 || pz != 0_f32
+            x += px
+            z += pz
+            moved = true
+          end
+        end
+        break unless moved
+      end
+      {x, z}
     end
 
-    # How far to push a circle at `(x, z)` with *radius* out of collider
-    # *col* whose world transform is *mat*, in world XZ; zero when apart.
-    def self.pushout_xz(mat : Garnet::Math::Mat4, col : Components::Collider3D,
-                        x : Float32, z : Float32, radius : Float32) : Tuple(Float32, Float32)
+    def footprints(world : Garnet::World) : Array(Footprint3D)
+      found = [] of Footprint3D
+      each_footprint(world, nil) { |footprint| found << footprint }
+      found
+    end
+
+    def signature(world : Garnet::World) : UInt64
+      hash = 14695981039346656037_u64
+      each_footprint(world, nil) { |footprint| hash = (hash ^ footprint.hash) &* 1099511628211_u64 }
+      hash
+    end
+
+    private def each_footprint(world : Garnet::World, ignore : Garnet::Entity?, & : Footprint3D ->) : Nil
+      world.query(Components::Collider3D) do |entity, col|
+        next if entity.dead? || !col.solid? || entity.same?(ignore)
+        yield LegacyObstacles.footprint(@scene.world_transform_3d(entity), col)
+      end
+    end
+
+    # The XZ footprint of collider *col* whose world transform is *mat*.
+    def self.footprint(mat : Garnet::Math::Mat4, col : Components::Collider3D) : Footprint3D
       cx = mat[0, 3] + col.offset.x
       cz = mat[2, 3] + col.offset.z
-      dx = x - cx
-      dz = z - cz
-
+      sx = {::Math.sqrt(mat[0, 0] * mat[0, 0] + mat[2, 0] * mat[2, 0]).to_f32, 0.001_f32}.max
+      sz = {::Math.sqrt(mat[0, 2] * mat[0, 2] + mat[2, 2] * mat[2, 2]).to_f32, 0.001_f32}.max
       case col.shape
       in .cylinder?, .sphere?
-        # Account for uniform/XZ scale from transform
-        sx = ::Math.sqrt(mat[0, 0] * mat[0, 0] + mat[2, 0] * mat[2, 0]).to_f32
-        sz = ::Math.sqrt(mat[0, 2] * mat[0, 2] + mat[2, 2] * mat[2, 2]).to_f32
-        scale = {sx, sz, 0.001_f32}.max
-        min_dist = col.radius * scale + radius
-        d2 = dx * dx + dz * dz
-        return {0_f32, 0_f32} if d2 >= min_dist * min_dist
-        d = ::Math.sqrt(d2.to_f64).to_f32
-        if d < 0.0001_f32
-          {min_dist, 0_f32}
-        else
-          push = min_dist - d
-          {(dx / d) * push, (dz / d) * push}
-        end
+        Footprint3D.circle(cx, cz, col.radius * {sx, sz}.max)
       in .box?
-        sx = {::Math.sqrt(mat[0, 0] * mat[0, 0] + mat[2, 0] * mat[2, 0]).to_f32, 0.001_f32}.max
-        sz = {::Math.sqrt(mat[0, 2] * mat[0, 2] + mat[2, 2] * mat[2, 2]).to_f32, 0.001_f32}.max
         yaw = ::Math.atan2(mat[0, 2].to_f64, mat[2, 2].to_f64).to_f32
-        ca = ::Math.cos(yaw.to_f64).to_f32
-        sa = ::Math.sin(yaw.to_f64).to_f32
-        # Transform circle center into box local XZ
-        lx = dx * ca - dz * sa
-        lz = dx * sa + dz * ca
-        hx = col.half_extents.x * sx
-        hz = col.half_extents.z * sz
-        clamped_x = lx.clamp(-hx, hx)
-        clamped_z = lz.clamp(-hz, hz)
-        rx = lx - clamped_x
-        rz = lz - clamped_z
-        d2 = rx * rx + rz * rz
-        return {0_f32, 0_f32} if d2 >= radius * radius
-
-        lpx, lpz = if d2 > 0.000001_f32
-                     d = ::Math.sqrt(d2.to_f64).to_f32
-                     push = radius - d
-                     {(rx / d) * push, (rz / d) * push}
-                   else
-                     # Center is inside box: push out along nearest face
-                     pen_x = (hx - lx.abs) + radius
-                     pen_z = (hz - lz.abs) + radius
-                     if pen_x < pen_z
-                       {lx >= 0_f32 ? pen_x : -pen_x, 0_f32}
-                     else
-                       {0_f32, lz >= 0_f32 ? pen_z : -pen_z}
-                     end
-                   end
-        # Rotate pushout back to world XZ
-        {lpx * ca + lpz * sa, -lpx * sa + lpz * ca}
+        Footprint3D.new(cx, cz, col.half_extents.x * sx, col.half_extents.z * sz, yaw)
       end
     end
   end
 
+  # Deprecated: `CharacterController3DPlugin` and the behavior plugins
+  # create `CollisionWorld3D` when they need it.
+  #
   # Swappable plugin installing `CollisionWorld3D` as a World resource.
   class Collision3DPlugin
     include Garnet::Plugin
@@ -470,23 +475,6 @@ class Garnet::Scene
         z_axis.x, z_axis.y, z_axis.z, 0_f32,
         eye.x, eye.y, eye.z, 1_f32,
       ])
-    end
-  end
-
-  # Solid colliders captured from a `World` (see `CollisionWorld3D#snapshot`),
-  # for overlap tests off the World, such as on `Jobs` workers.
-  class CollisionSnapshot
-    getter shapes : Array(Tuple(Garnet::Math::Mat4, Components::Collider3D))
-
-    def initialize(@shapes : Array(Tuple(Garnet::Math::Mat4, Components::Collider3D)))
-    end
-
-    # Whether a circle at `(x, z)` with *radius* overlaps any captured collider.
-    def blocked?(x : Float32, z : Float32, radius : Float32) : Bool
-      @shapes.any? do |(mat, col)|
-        px, pz = CollisionWorld3D.pushout_xz(mat, col, x, z, radius)
-        px != 0_f32 || pz != 0_f32
-      end
     end
   end
 end
