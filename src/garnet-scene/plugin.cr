@@ -12,7 +12,8 @@ class Garnet::Scene
   # Bundles scene systems for a `World`:
   #
   # - `PostUpdate`: sprite animation (`ANIMATION_ORDER`), transform
-  #   propagation (`TRANSFORM_ORDER`), camera follow, bounds and shake;
+  #   propagation (`TRANSFORM_ORDER`), camera follow, bounds, and 2D and 3D
+  #   camera shake (`CameraShake`, `CameraShake3D`, on unscaled time);
   # - `PrepareRender`: brings `GlobalTransform` up to date, then renders
   #   through every active `Components::Camera2D` and
   #   `Components::ScreenCamera3D`, in ascending priority (3D before 2D at
@@ -64,8 +65,12 @@ class Garnet::Scene
       schedule.add(:post_update, order: CAMERA_BOUNDS_ORDER, name: "scene.camera_bounds") do |w, _|
         Cameras.bounds(w, scene)
       end
-      schedule.add(:post_update, order: CAMERA_SHAKE_ORDER, name: "scene.camera_shake") do |w, seconds|
+      # Shake keeps moving through a hit-stop, so it runs on unscaled time.
+      schedule.add(:post_update, order: CAMERA_SHAKE_ORDER, name: "scene.camera_shake", delta: :unscaled) do |w, seconds|
         Cameras.shake(w, seconds)
+      end
+      schedule.add(:post_update, order: CAMERA_SHAKE_ORDER, name: "scene.camera_shake3d", delta: :unscaled) do |w, seconds|
+        Cameras3D.shake(w, seconds)
       end
       schedule.add(:prepare_render, order: EXTRACT_ORDER, name: "scene.extract") do |w, _|
         Transforms.propagate(w)

@@ -227,7 +227,7 @@ class Garnet::Scene
   # :nodoc:
   def view_projection_3d(camera : Entity, target : Graphics::RenderTarget) : Garnet::Math::Mat4
     lens = camera[Components::Camera3D]? || raise ArgumentError.new("3D camera entity requires Camera3D")
-    view = world_transform_3d(camera).inverse_affine_3d? || raise ArgumentError.new("3D camera transform must be invertible")
+    view = camera_world_3d(camera).inverse_affine_3d? || raise ArgumentError.new("3D camera transform must be invertible")
     lens.projection(target.width.to_f32 / target.height) * view
   end
 

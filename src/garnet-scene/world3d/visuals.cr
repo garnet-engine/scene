@@ -159,8 +159,8 @@ class Garnet::Scene
     private UNIT_QUAD = G::Mesh3D.new(
       G::Stream(Float32).new([
         -0.5_f32, 0.0_f32, 0.0_f32,
-         0.5_f32, 0.0_f32, 0.0_f32,
-         0.5_f32, 1.0_f32, 0.0_f32,
+        0.5_f32, 0.0_f32, 0.0_f32,
+        0.5_f32, 1.0_f32, 0.0_f32,
         -0.5_f32, 1.0_f32, 0.0_f32,
       ]),
       G::Stream(UInt32).new([0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]),
@@ -169,7 +169,8 @@ class Garnet::Scene
     )
 
     def build(world : Garnet::World) : Nil
-      world.schedule.add(:prepare_render, order: -35, name: "garnet.particles3d.update") do |w, seconds|
+      # Particles follow the world's time scale, though they update in PrepareRender.
+      world.schedule.add(:prepare_render, order: -35, name: "garnet.particles3d.update", delta: :scaled) do |w, seconds|
         @elapsed += seconds
         w.query(Components::ParticleEmitter3D) do |entity, emitter|
           next if entity.dead?
@@ -246,8 +247,8 @@ class Garnet::Scene
       mesh = G::Mesh3D.new(
         G::Stream(Float32).new([
           -hw, 0_f32, 0_f32,
-           hw, 0_f32, 0_f32,
-           hw * 0.65_f32, h, 0_f32,
+          hw, 0_f32, 0_f32,
+          hw * 0.65_f32, h, 0_f32,
           -hw * 0.65_f32, h, 0_f32,
         ]),
         G::Stream(UInt32).new([0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]),
@@ -345,9 +346,9 @@ class Garnet::Scene
       mesh = G::Mesh3D.new(
         G::Stream(Float32).new([
           -hw, 0_f32, 0_f32,
-           hw, 0_f32, 0_f32,
-           hw, h,     0_f32,
-          -hw, h,     0_f32,
+          hw, 0_f32, 0_f32,
+          hw, h, 0_f32,
+          -hw, h, 0_f32,
         ]),
         G::Stream(UInt32).new([0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]),
         uvs: G::Stream(Float32).new([u0, v1, u1, v1, u1, v0, u0, v0]),
