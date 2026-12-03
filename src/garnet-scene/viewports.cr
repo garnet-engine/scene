@@ -195,14 +195,6 @@ class Garnet::Scene
     world.resource(ScreenRects) { ScreenRects.new }
   end
 
-  @@legacy_screen_rects = ScreenRects.new
-
-  # Registers a screen-rectangle reader for every world.
-  @[Deprecated("Register into the world's resource: `Garnet::Scene.screen_rects(world).register(type) { ... }`")]
-  def self.register_screen_rect(type : T.class, &block : T -> Tuple(Float32, Float32, Float32, Float32)?) : ScreenRectReader forall T
-    @@legacy_screen_rects.register(type, &block)
-  end
-
   # Returns *node*'s screen rectangle (`{x, y, width, height}` in logical
   # units) from the first reader in *world*'s `ScreenRects` that knows it,
   # then its `Components::ScreenRect`, or `nil`. *world* defaults to the
@@ -211,9 +203,6 @@ class Garnet::Scene
   def screen_rect(node : Entity, world : World? = node.world) : Tuple(Float32, Float32, Float32, Float32)?
     return if node.dead?
     if rect = world.try(&.resource?(ScreenRects)).try(&.rect(node))
-      return rect
-    end
-    if rect = @@legacy_screen_rects.rect(node)
       return rect
     end
     node[Components::ScreenRect]?.try(&.rect)
