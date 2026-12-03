@@ -289,6 +289,67 @@ class Garnet::Scene
                      @vignette = nil, @skybox_tint = Garnet::Color::WHITE)
       end
     end
+
+    # Scene-depth PBR projected box decal (`garnet-decal-v1`). Projects onto
+    # opaque geometry inside the entity's oriented bounding box of extents
+    # *size* along local `-Z` (surfaces facing local `+Z`), supporting
+    # Albedo+Alpha, Normal, packed ORM (R=AO, G=Roughness, B=Metallic),
+    # occlusion and emissive channels with surface-angle, depth and edge fade.
+    struct Decal3D < Garnet::Component
+      getter albedo : G::Texture?
+      getter normal_map : G::Texture?
+      getter orm_map : G::Texture?
+      getter occlusion_map : G::Texture?
+      getter emissive_map : G::Texture?
+      getter size : Garnet::Math::Vec3
+      getter tint : Garnet::Color
+      getter opacity : Float32
+      getter metallic : Float32
+      getter roughness : Float32
+      getter normal_scale : Float32
+      getter occlusion_strength : Float32
+      getter emission : Garnet::Color
+      getter angle_cutoff : Float32
+      getter angle_fade : Float32
+      getter depth_fade : Float32
+      getter edge_fade : Float32
+      getter? orm_packed : Bool
+      getter? unlit : Bool
+      getter sort_order : Int32
+      getter sampler : G::Sampler3D
+
+      def initialize(@albedo = nil, *, @normal_map = nil, @orm_map = nil,
+                     @occlusion_map = nil, @emissive_map = nil,
+                     @size = Garnet::Math::Vec3.new(1_f32, 1_f32, 1_f32),
+                     @tint = Garnet::Color::WHITE,
+                     opacity : Number = 1_f32,
+                     metallic : Number = 0_f32,
+                     roughness : Number = 0.8_f32,
+                     normal_scale : Number = 1_f32,
+                     occlusion_strength : Number = 1_f32,
+                     @emission = Garnet::Color::BLACK,
+                     angle_cutoff : Number = 0.25_f32,
+                     angle_fade : Number = 0.2_f32,
+                     depth_fade : Number = 0.15_f32,
+                     edge_fade : Number = 0.05_f32,
+                     @orm_packed = true,
+                     @unlit = false,
+                     @sort_order = 0,
+                     @sampler = G::Sampler3D.trilinear(G::Wrap3D::Clamp, G::Wrap3D::Clamp))
+        @opacity = opacity.to_f32
+        @metallic = metallic.to_f32
+        @roughness = roughness.to_f32
+        @normal_scale = normal_scale.to_f32
+        @occlusion_strength = occlusion_strength.to_f32
+        @angle_cutoff = angle_cutoff.to_f32
+        @angle_fade = angle_fade.to_f32
+        @depth_fade = depth_fade.to_f32
+        @edge_fade = edge_fade.to_f32
+        unless @size.x.finite? && @size.y.finite? && @size.z.finite? && @size.x > 0 && @size.y > 0 && @size.z > 0
+          raise ArgumentError.new("Decal3D size must have positive finite dimensions")
+        end
+      end
+    end
   end
 
   # Composes 3D local frames from *entity* to the root of its world.
