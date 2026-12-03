@@ -505,11 +505,16 @@ class Garnet::Scene
     lights.clear
     parent = root.parent.try { |entity| world_transform_3d(entity) } || Garnet::Math::Mat4.identity
     culler = acquire_culler(projection)
+    occluders = root[S::OcclusionCulling3D]? ? [] of Tuple(Entity, G::Mesh3D, Garnet::Math::Mat4) : nil
     begin
-      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera_world, culler), active_drawables_3d(root.world), lights, active, false)
+      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera_world, culler), active_drawables_3d(root.world), lights, active, false, occluders)
       cull_3d(culler, root.world)
       # Opaque draws keep traversal order; blended ones follow, back to front.
-      draws = culler.ordered(view) { |draw, entity| owner.try &.call(entity, draw) }
+      if (occ_cfg = root[S::OcclusionCulling3D]?) && occluders && !occluders.empty?
+        draws = apply_occlusion_culling(culler, view, projection, occ_cfg, occluders, owner)
+      else
+        draws = culler.ordered(view) { |draw, entity| owner.try &.call(entity, draw) }
+      end
     ensure
       release_culler(culler)
     end
@@ -570,7 +575,52 @@ class Garnet::Scene
     if refl = root[S::PlanarReflection3D]?
       frame.planar_reflection = G::Frame3D::PlanarReflection.new(refl.plane, refl.width, refl.height, refl.clear)
     end
+    root[S::SSR3D]?.try { |ssr| frame.ssr = ssr.settings }
+    root[S::TAA3D]?.try { |taa| frame.taa = taa.settings }
+    root[S::Upscaler3D]?.try { |upscaler| frame.upscaler = upscaler.settings }
     frame
+  end
+
+  private def apply_occlusion_culling(culler : Culler3D, view : Garnet::Math::Mat4,
+                                      projection : Garnet::Math::Mat4,
+                                      cfg : S::OcclusionCulling3D,
+                                      occluders : Array(Tuple(Entity, G::Mesh3D, Garnet::Math::Mat4)),
+                                      owner : Proc(Entity, G::Draw3D, Nil)?) : Array(G::Draw3D)
+    hiz = G::OcclusionCuller3D.new(cfg.width, cfg.height)
+    occluder_ids = Set(UInt64).new(occluders.size)
+    occluders.each do |(entity, mesh, model)|
+      occluder_ids << G.cache_key(entity)
+      hiz.rasterize_occluder(mesh, model, projection)
+    end
+    hiz.build_pyramid
+    opaque_pairs = [] of Tuple(G::Draw3D, Entity)
+    blended_pairs = [] of Tuple(Float32, Int32, G::Draw3D, Entity)
+    idx = 0
+    culler.ordered(view) do |draw, entity|
+      if draw.material.alpha.translucent?
+        center = draw.mesh.bounds.center
+        depth = (view * draw.transform).transform(center.x, center.y, center.z)[2]
+        blended_pairs << {depth, idx, draw, entity}
+      else
+        opaque_pairs << {draw, entity}
+      end
+      idx += 1
+    end
+    blended_pairs.unstable_sort_by! { |entry| {entry[0], entry[1]} }
+    kept = [] of G::Draw3D
+    opaque_pairs.each do |(draw, entity)|
+      if occluder_ids.includes?(G.cache_key(entity)) || hiz.visible?(draw.mesh.bounds, projection * draw.transform)
+        kept << draw
+        owner.try &.call(entity, draw)
+      end
+    end
+    blended_pairs.each do |(_, _, draw, entity)|
+      if occluder_ids.includes?(G.cache_key(entity)) || hiz.visible?(draw.mesh.bounds, projection * draw.transform)
+        kept << draw
+        owner.try &.call(entity, draw)
+      end
+    end
+    kept
   end
 
   @lights_scratch = [] of G::Light3D
@@ -689,22 +739,38 @@ class Garnet::Scene
   end
 
   private def extract_3d_node(entity, parent, context : DrawContext3D, drawables : Array(DrawableExtractor3D), lights : Array(G::Light3D)?,
-                              active : Dependencies, captured : Bool) : Nil
+                              active : Dependencies, captured : Bool,
+                              occluders : Array(Tuple(Entity, G::Mesh3D, Garnet::Math::Mat4))? = nil) : Nil
     return if entity.dead? || entity[S::Visibility]?.try(&.visible?) == false || entity[Garnet::Disabled]?
     world = parent * Scene.local_frame_3d(entity)
     if lights && (source = entity[S::Light3D]?)
       lights << source.light.transformed(world)
+    end
+    in_range = true
+    if range = entity[S::VisibilityRange3D]?
+      dx = world[0, 3] - context.camera[0, 3]
+      dy = world[1, 3] - context.camera[1, 3]
+      dz = world[2, 3] - context.camera[2, 3]
+      dist = ::Math.sqrt(dx * dx + dy * dy + dz * dz).to_f32
+      in_range = range.visible_at?(dist)
     end
     oriented = if billboard = entity[S::Billboard3D]?
                  billboard_transform(world, context.camera, billboard.upright?)
                else
                  world
                end
-    highlighted = !!entity[S::Highlight3D]?
-    context.at(entity, highlighted, captured)
-    drawables.each { |extractor| extractor.call(entity, oriented, context) }
+    if in_range
+      if occluders && (occ = entity[S::Occluder3D]?)
+        if occ_mesh = occ.mesh || entity[S::MeshDrawable3D]?.try(&.mesh)
+          occluders << {entity, occ_mesh, oriented}
+        end
+      end
+      highlighted = !!entity[S::Highlight3D]?
+      context.at(entity, highlighted, captured)
+      drawables.each { |extractor| extractor.call(entity, oriented, context) }
+    end
     captured = true if entity[S::Plane2D]?
-    entity.children.each { |child| extract_3d_node(child, world, context, drawables, lights, active, captured) }
+    entity.children.each { |child| extract_3d_node(child, world, context, drawables, lights, active, captured, occluders) }
   end
 
   private def billboard_transform(world, camera, upright)

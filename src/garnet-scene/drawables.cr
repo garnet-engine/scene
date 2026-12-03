@@ -108,6 +108,11 @@ class Garnet::Scene
       @scene.local_contents(entity, @active)
     end
 
+    # Selects a LOD tier for *entity* using per-scene hysteresis state.
+    def select_lod(entity : Entity, group : Components::LODGroup3D, screen_fraction : Float32) : Int32?
+      @scene.select_lod(entity, group, screen_fraction)
+    end
+
     # :nodoc:
     def at(@entity : Entity, @highlighted : Bool, @captured : Bool) : self
       self
@@ -351,6 +356,15 @@ class Garnet::Scene
     insert(list, TypedDrawable3D(Components::MeshDrawable3D).new(0, ->(entity : Entity, drawable : Components::MeshDrawable3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
       material = entity_material(entity, 0, drawable.material)
       output << Graphics::Draw3D.new(drawable.mesh, transform, material: material, highlighted: output.highlighted?)
+      nil
+    }))
+    insert(list, TypedDrawable3D(Components::LODGroup3D).new(50, ->(entity : Entity, group : Components::LODGroup3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+      fraction = Scene.projected_screen_fraction(group.levels.first.mesh.bounds, transform, output.camera, output.projection)
+      if idx = output.select_lod(entity, group, fraction)
+        level = group.levels[idx]
+        material = entity_material(entity, idx, level.material)
+        output << Graphics::Draw3D.new(level.mesh, transform, material: material, highlighted: output.highlighted?)
+      end
       nil
     }))
     insert(list, TypedDrawable3D(Components::Drawables3D).new(100, ->(entity : Entity, model : Components::Drawables3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
