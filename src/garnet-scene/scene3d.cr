@@ -338,10 +338,15 @@ class Garnet::Scene
   # any per-camera `PostProcess3D` stack (skybox, HDR bloom, depth-of-field,
   # tone map, vignette, ColorLUT, FXAA) attached to *camera*. Returns the
   # extracted `Frame3D`.
+  #
+  # A *debug_view* other than `Graphics::DebugView3D::Lit` sets the frame's
+  # `Graphics::Frame3D#debug_view` and skips the post-processing stack, so the
+  # raw debug image renders straight into *target*.
   def draw_3d(canvas : G::Recorder, root : Entity, camera : Entity, target : G::RenderTarget,
               rect : Garnet::Math::Rect, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32),
+              *, debug_view : G::DebugView3D = G::DebugView3D::Lit,
               &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
-    post = camera[S::PostProcess3D]?
+    post = debug_view.lit? ? camera[S::PostProcess3D]? : nil
     effective_target = if post && (post.bloom || post.tone_map || post.depth_of_field) && !target.format.hdr?
                          G::RenderTarget.new(target.width, target.height, format: G::ColorFormat::RGBA16F)
                        else
@@ -349,22 +354,8 @@ class Garnet::Scene
                        end
     effective_clear = (post && post.skybox) ? Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32) : clear
     frame = extract_3d(root, camera, effective_target, effective_clear, &owner)
-    effects = [] of G::ImageEffect
-    if post
-      post.bloom.try { |effect| effects << effect }
-      if dof = post.depth_of_field
-        cam = camera[S::Camera3D]
-        effects << G::DepthOfField3D.new(frame,
-          focus_distance: dof.focus_distance, focus_range: dof.focus_range,
-          near: cam.near, far: cam.far,
-          near_radius: dof.near_radius, far_radius: dof.far_radius,
-          orthographic: cam.orthographic?)
-      end
-      post.tone_map.try { |effect| effects << effect }
-      post.vignette.try { |effect| effects << effect }
-      post.color_lut.try { |effect| effects << effect }
-      post.antialias.try { |effect| effects << effect }
-    end
+    frame.debug_view = debug_view unless debug_view.lit?
+    effects = post ? post_effects(post, camera, frame) : [] of G::ImageEffect
     paint = -> do
       if sky = post.try(&.skybox)
         tint = post.try(&.skybox_tint) || Garnet::Color::WHITE
@@ -386,8 +377,27 @@ class Garnet::Scene
 
   # :ditto:
   def draw_3d(canvas : G::Recorder, root : Entity, camera : Entity, target : G::RenderTarget,
-              rect : Garnet::Math::Rect, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)) : G::Frame3D
-    draw_3d(canvas, root, camera, target, rect, clear) { |_entity, _draw| }
+              rect : Garnet::Math::Rect, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32),
+              *, debug_view : G::DebugView3D = G::DebugView3D::Lit) : G::Frame3D
+    draw_3d(canvas, root, camera, target, rect, clear, debug_view: debug_view) { |_entity, _draw| }
+  end
+
+  private def post_effects(post : S::PostProcess3D, camera : Entity, frame : G::Frame3D) : Array(G::ImageEffect)
+    effects = [] of G::ImageEffect
+    post.bloom.try { |effect| effects << effect }
+    if dof = post.depth_of_field
+      cam = camera[S::Camera3D]
+      effects << G::DepthOfField3D.new(frame,
+        focus_distance: dof.focus_distance, focus_range: dof.focus_range,
+        near: cam.near, far: cam.far,
+        near_radius: dof.near_radius, far_radius: dof.far_radius,
+        orthographic: cam.orthographic?)
+    end
+    post.tone_map.try { |effect| effects << effect }
+    post.vignette.try { |effect| effects << effect }
+    post.color_lut.try { |effect| effects << effect }
+    post.antialias.try { |effect| effects << effect }
+    effects
   end
 
   # Renders a 3D subtree through *camera* into a retained GPU texture.

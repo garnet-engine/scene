@@ -171,3 +171,41 @@ it "applies PostProcess3D per-camera so editor and render-to-texture cameras sta
   rtt_frame.not_nil!.target.format.hdr?.should be_false
   rtt_drawing.any?(&.is_a?(Scene3DG::EffectsOp)).should be_false
 end
+
+it "renders a debug view raw into the target, skipping the PostProcess3D stack" do
+  world = Garnet::World.new
+  scene = Garnet::Scene.new
+  root = world.create
+  mesh_node = world.create(root)
+  mesh_node << Scene3DC::MeshDrawable3D.new(Scene3DG::Mesh3D::PLANE)
+  cam = world.create(root)
+  cam << Scene3DC::Camera3D.perspective(1_f32)
+  cam << Scene3DC::Transform3D.new(position: Scene3DM::Vec3.new(0_f32, 0_f32, 6_f32))
+  sky = Scene3DG::Texture.new(Scene3DG::Image.new(1, 1, Bytes.new(4, 255_u8)))
+  cam << Scene3DC::PostProcess3D.new(
+    bloom: Scene3DG::Bloom.new(intensity: 0.5_f32),
+    tone_map: Scene3DG::ToneMap.new,
+    skybox: sky,
+  )
+  target = Scene3DG::RenderTarget.new(64, 64)
+  rect = Scene3DM::Rect.new(0_f32, 0_f32, 64_f32, 64_f32)
+
+  frames = [] of Scene3DG::Frame3D
+  drawing = Scene3DG::Drawing.record do |c|
+    frames << scene.draw_3d(c, root, cam, target, rect, debug_view: Scene3DG::DebugView3D::Normals)
+  end
+  frame = frames.first
+  frame.debug_view.should eq(Scene3DG::DebugView3D::Normals)
+  frame.target.should eq(target)
+  frame.target.format.hdr?.should be_false
+  drawing.any?(&.is_a?(Scene3DG::EffectsOp)).should be_false
+  drawing.size.should eq(1)
+
+  lit = [] of Scene3DG::Frame3D
+  lit_drawing = Scene3DG::Drawing.record { |c| lit << scene.draw_3d(c, root, cam, target, rect) }
+  lit.first.debug_view.lit?.should be_true
+  lit.first.target.format.hdr?.should be_true
+  lit_drawing.any?(&.is_a?(Scene3DG::EffectsOp)).should be_true
+  Scene3DG::Drawing.record { |c| lit << scene.draw_3d(c, root, cam, target, rect, debug_view: :wireframe) }
+  lit.last.debug_view.wireframe?.should be_true
+end
