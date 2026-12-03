@@ -270,11 +270,25 @@ describe "Camera2D fitting and anchoring" do
     # zoom 4: world (0, 0) lands 20 units left and up of the viewport's centre (60, 54)
     first_origin(clip.content).should eq({40_f32, 34_f32})
 
-    reader = Garnet::Scene.register_screen_rect(Extent2D) { |extent| {1_f32, 2_f32, extent.width, extent.height} }
-    other = Garnet::Entity.new
-    other << Extent2D.new(8, 6)
+    reader = Garnet::Scene.screen_rects(world).register(Extent2D) { |extent| {1_f32, 2_f32, extent.width, extent.height} }
+    other = world.spawn(Extent2D.new(8, 6))
     Garnet::Scene.new.screen_rect(other).should eq({1_f32, 2_f32, 8_f32, 6_f32})
     reader.should be_a(Garnet::Scene::ScreenRectReader)
+  end
+
+  it "keeps screen-rectangle readers separate per world" do
+    first = Garnet::World.new
+    second = Garnet::World.new
+    Garnet::Scene.screen_rects(first).register(Extent2D) { |extent| {1_f32, 2_f32, extent.width, extent.height} }
+    Garnet::Scene.screen_rects(second).register(Extent2D) { |extent| {5_f32, 6_f32, extent.width, extent.height} }
+    scene = Garnet::Scene.new
+    a = first.spawn(Extent2D.new(8, 6))
+    b = second.spawn(Extent2D.new(8, 6))
+    scene.screen_rect(a).should eq({1_f32, 2_f32, 8_f32, 6_f32})
+    scene.screen_rect(b).should eq({5_f32, 6_f32, 8_f32, 6_f32})
+    third = Garnet::World.new
+    scene.screen_rect(third.spawn(Extent2D.new(8, 6))).should be_nil
+    scene.screen_rect(third.spawn(PS::ScreenRect.new(3, 4, 5, 6))).should eq({3_f32, 4_f32, 5_f32, 6_f32})
   end
 end
 
