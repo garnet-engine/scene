@@ -483,3 +483,11 @@ material can dress differently textured meshes. A shared material without a
 program also keeps the draw's program and parameters, such as a model's
 stylized lighting. `SceneData` fills the
 library from material assets.
+
+## LOD, Occlusion, Floating Origin & 2D Lighting
+
+- **3D LOD & distance culling (`lod3d.cr`)**: `Components::LODGroup3D` selects discrete detail tiers (`Components::LODLevel3D`) by projected screen-height fraction with per-entity hysteresis and optional cull cutoff. `Components::VisibilityRange3D` skips extraction outside `[min_distance, max_distance]`.
+- **Hi-Z Occlusion Culling (`lod3d.cr`)**: Attach `Components::OcclusionCulling3D` to a 3D root and `Components::Occluder3D` to large occluders to rasterize a conservative Hi-Z depth pyramid (`Graphics::OcclusionCuller3D`) and reject hidden draws.
+- **SSR, TAA & Upscaling (`lod3d.cr`)**: Attach `Components::SSR3D`, `Components::TAA3D`, or `Components::Upscaler3D` to a 3D root to forward settings directly onto the extracted `Graphics::Frame3D`.
+- **Large-World Floating Origin (`floating_origin.cr`)**: Install `Scene::FloatingOriginPlugin`, tag the focal entity with `Components::OriginAnchor3D`, and store 64-bit world coordinates in `Components::WorldPos3D` so `Transform3D` stays camera-relative in `Float32` precision with automatic `OriginShifted3D` events.
+- **2D Dynamic Lighting (`lighting2d.cr`)**: Attach `Components::Lighting2D` on a 2D root plus `Components::Light2D` / `Components::Occluder2D` on entities, then call `scene.extract_lighting_2d(root)` to produce a world-space `Graphics::Lighting2D` solver.
