@@ -67,4 +67,56 @@ describe Garnet::Scene::MaterialLibrary3D do
     glow = MatG::Material3D.new.with_program(MatG::Materials3D::LIGHT_SHAFT_PROGRAM)
     Garnet::Scene::MaterialLibrary3D.merge(glow, stylized).program.should eq(MatG::Materials3D::LIGHT_SHAFT_PROGRAM)
   end
+
+  it "keeps a draw's UV set with its texture and an instance's lightmap" do
+    texture = MatG::Texture.new(MatG::Image.new(1, 1, Bytes[255, 0, 0, 255]))
+    baked = MatG::Lightmap3D.new(MatG::LightmapResult.new(1, 1, [1_f32, 1_f32, 1_f32], [true]).to_texture, scale_offset: {0.5, 0.5, 0, 0})
+    draw = MatG::Material3D.new(texture: texture, uv_set: 2).with_lightmap(baked)
+    plain = MatG::Material3D.new(tint: Garnet::Color.new(0.3_f32, 0.3_f32, 0.3_f32, 1_f32))
+    merged = Garnet::Scene::MaterialLibrary3D.merge(plain, draw)
+    merged.uv_set.should eq(2)
+    merged.lightmap.should eq(baked)
+
+    own = MatG::Material3D.new(texture: texture, uv_set: 1)
+    merged = Garnet::Scene::MaterialLibrary3D.merge(own, draw)
+    merged.uv_set.should eq(1)
+    merged.lightmap.should eq(baked)
+    Garnet::Scene::MaterialLibrary3D.merge(own, MatG::Material3D.new).should eq(own)
+
+    other = MatG::Lightmap3D.new(baked.texture, scale_offset: {0.25, 0.25, 0.5, 0.5})
+    Garnet::Scene::MaterialLibrary3D.merge(own.with_lightmap(other), draw).lightmap.should eq(other)
+  end
+end
+
+describe Garnet::Scene::Components::Lightmapped3D do
+  it "lights an entity's draws with baked lightmaps on top of their materials" do
+    scene = Garnet::Scene.new
+    world = Garnet::World.new
+    library = world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
+    root = world.create
+    camera = world.create(root)
+    camera << MatC::Transform3D.new(position: MatM::Vec3.new(0_f32, 0_f32, 6_f32))
+    camera << MatC::Camera3D.orthographic(8_f32, near: 1_f32, far: 12_f32)
+    mesh = MatG::LightmapUV.generate(triangle)
+    atlas = MatG::LightmapResult.new(2, 2, Array.new(12, 1_f32), Array.new(4, true)).to_texture
+    first = MatG::Lightmap3D.new(atlas, scale_offset: {0.5, 0.5, 0, 0})
+    second = MatG::Lightmap3D.new(atlas, scale_offset: {0.5, 0.5, 0.5, 0})
+    model = world.create(root)
+    own = MatG::Material3D.new
+    model << MatC::Drawables3D.new([MatG::Draw3D.new(mesh, material: own), MatG::Draw3D.new(mesh, material: own)])
+    model << MatC::Lightmapped3D.new(first, slots: [nil, second] of MatG::Lightmap3D?)
+    model << MatC::MaterialRef3D.new("wood")
+    library["wood"] = MatG::Material3D.new(tint: Garnet::Color.new(0.5_f32, 0.3_f32, 0.1_f32, 1_f32))
+    target = MatG::RenderTarget.new(40, 40)
+
+    draws = scene.extract_3d(root, camera, target).draws
+    draws.map(&.material.lightmap).should eq([first, second])
+    draws.map(&.material.tint).uniq!.should eq([Garnet::Color.new(0.5_f32, 0.3_f32, 0.1_f32, 1_f32)])
+
+    single = world.create(root)
+    single << MatC::MeshDrawable3D.new(mesh, own)
+    single << MatC::Lightmapped3D.new(second)
+    scene.extract_3d(root, camera, target).draws.last.material.lightmap.should eq(second)
+    MatC::Lightmapped3D.new.lightmap_for(0).should be_nil
+  end
 end

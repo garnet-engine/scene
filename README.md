@@ -525,11 +525,27 @@ values by ID. `Components::MaterialRef3D` draws an entity's meshes
 Extraction looks materials up every frame, so changing one in the library
 (`library["props.wood"] = material`) restyles every entity that uses it on
 the next frame. A shared material without a texture keeps each draw's own
-texture, sampler and physical maps (`MaterialLibrary3D.merge`), so one
-material can dress differently textured meshes. A shared material without a
+texture, sampler, UV set and physical maps (`MaterialLibrary3D.merge`), so
+one material can dress differently textured meshes. A shared material without a
 program also keeps the draw's program and parameters, such as a model's
-stylized lighting. `SceneData` fills the
-library from material assets.
+stylized lighting, and one without a lightmap keeps the draw's. `SceneData`
+fills the library from material assets.
+
+## Baked lightmaps
+
+`Components::Lightmapped3D` lights an entity's meshes with baked lightmaps
+(`Graphics::Lightmap3D`) instead of ambient and probe light, whatever
+material they draw with, shared materials included. Give it one lightmap
+for every draw, or `slots` with one per draw in order. Bake with
+`Graphics::LightmapBaker.bake_instances` and draw the meshes the bake
+returns, which carry lightmap UVs in set 1 (generated where the source mesh
+had none; see the graphics README):
+
+```crystal
+bake = Graphics::LightmapBaker.bake_instances(instances, lights, settings)
+entity << Components::MeshDrawable3D.new(bake.meshes[0], material)
+entity << Components::Lightmapped3D.new(bake.lightmap(0))
+```
 
 ## LOD, Occlusion, Floating Origin & 2D Lighting
 

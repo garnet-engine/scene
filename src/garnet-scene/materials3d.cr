@@ -27,6 +27,34 @@ class Garnet::Scene
         @material.try { |id| id.empty? ? nil : id }
       end
     end
+
+    # Lights the entity's meshes (`MeshDrawable3D`, `LODGroup3D`,
+    # `Drawables3D`) with baked lightmaps (`Graphics::Lightmap3D`) in place
+    # of ambient and probe light, on top of whatever material they draw
+    # with, `MaterialRef3D` included.
+    #
+    # *slots* gives draw *index* its own lightmap (nil keeps *lightmap*), as
+    # when each mesh of a model has its own rectangle in the atlas. The
+    # meshes need lightmap UVs (UV set 1 by default): draw the meshes a
+    # `Graphics::LightmapBaker.bake_instances` bake returns.
+    #
+    # ```
+    # bake = Graphics::LightmapBaker.bake_instances(instances, lights, settings)
+    # entity << MeshDrawable3D.new(bake.meshes[0], material)
+    # entity << Lightmapped3D.new(bake.lightmap(0))
+    # ```
+    struct Lightmapped3D < Garnet::Component
+      getter lightmap : Graphics::Lightmap3D?
+      getter slots : Array(Graphics::Lightmap3D?)
+
+      def initialize(@lightmap : Graphics::Lightmap3D? = nil, @slots : Array(Graphics::Lightmap3D?) = [] of Graphics::Lightmap3D?)
+      end
+
+      # The lightmap for draw *index*, or `nil` to leave it unlit by one.
+      def lightmap_for(index : Int32) : Graphics::Lightmap3D?
+        @slots[index]? || @lightmap
+      end
+    end
   end
 
   # Shared 3D materials by ID, for `Components::MaterialRef3D`. Put one in a
@@ -76,26 +104,35 @@ class Garnet::Scene
       MaterialLibrary3D.merge(shared, draw)
     end
 
-    # *shared* in place of *draw*. When *shared* has a texture it wins whole;
-    # otherwise *draw*'s texture, region, sampler and physical maps stay and
-    # everything else comes from *shared*. A shared material without a
-    # program keeps *draw*'s program and parameters, so a plain material
-    # leaves a model's shading program (such as stylized lighting) alone.
+    # *shared* in place of *draw*. When *shared* has a texture it wins whole,
+    # with the UV set it samples; otherwise *draw*'s texture, region,
+    # sampler, UV set and physical maps stay and everything else comes from
+    # *shared*. A shared material without a program keeps *draw*'s program
+    # and parameters, so a plain material leaves a model's shading program
+    # (such as stylized lighting) alone, and one without a lightmap keeps
+    # *draw*'s, which belongs to the instance rather than the material.
     def self.merge(shared : G::Material3D, draw : G::Material3D) : G::Material3D
       keep_program = shared.program.nil? && !draw.program.nil?
-      return shared if (shared.texture || draw.texture.nil? && draw.physical.nil?) && !keep_program
-      texture, region, sampler, physical = if shared.texture
-                                             {shared.texture, shared.region, shared.sampler, shared.physical}
-                                           else
-                                             {draw.texture, draw.region, draw.sampler, shared.physical || draw.physical}
-                                           end
+      lightmap = shared.lightmap || draw.lightmap
+      if (shared.texture || draw.texture.nil? && draw.physical.nil?) && !keep_program
+        return lit(shared, lightmap)
+      end
+      texture, region, sampler, physical, uv_set = if shared.texture
+                                                     {shared.texture, shared.region, shared.sampler, shared.physical, shared.uv_set}
+                                                   else
+                                                     {draw.texture, draw.region, draw.sampler, shared.physical || draw.physical, draw.uv_set}
+                                                   end
       program, parameters = keep_program ? {draw.program, draw.parameters} : {shared.program, shared.parameters}
       G::Material3D.new(shared.tint, texture, sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
         region: region, program: program, parameters: parameters, casts_shadow: shared.casts_shadow?,
         physical: physical, outline_pixels: shared.outline_pixels,
         outline_distance: shared.outline_distance, soft_depth: shared.soft_depth,
         reads_scene_depth: shared.reads_scene_depth?, depth_write: shared.depth_write?,
-        receives_planar_reflection: shared.receives_planar_reflection?)
+        receives_planar_reflection: shared.receives_planar_reflection?, uv_set: uv_set, lightmap: lightmap)
+    end
+
+    private def self.lit(material : G::Material3D, lightmap : G::Lightmap3D?) : G::Material3D
+      material.lightmap == lightmap ? material : material.with_lightmap(lightmap)
     end
   end
 end
