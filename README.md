@@ -302,6 +302,22 @@ Closing the returned `DrawableExtractor` unregisters it.
 and `Sprite` are built in); its `DrawContext3D#<<` culls `Draw3D`s against the
 view.
 
+To draw a component in every scene that extracts a world (for example the
+game's scene plus an editor preview or minimap scene), register once on the
+world's `Scene::Drawables` resource instead:
+
+```crystal
+Garnet::Scene.drawables(world).register(Healthbar, order: 800) do |entity, bar, transform, output|
+  output << Garnet::Graphics::PrimitiveOp.new(bar.primitive, transform)
+end
+```
+
+`register_3d` is the 3D counterpart. Each world keeps its own registrations.
+When a scene and its world both register the same component type, the
+scene's registration wins in that scene's passes (other scenes keep using the
+world's); closing it restores the world's. Built-in drawables always run.
+Extractors from both run in ascending order, the scene's first on a tie.
+
 ### Extraction cost
 
 Extraction writes operations straight into the parent's list (a nested

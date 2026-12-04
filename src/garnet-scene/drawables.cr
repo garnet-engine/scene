@@ -1,6 +1,6 @@
 class Garnet::Scene
   # Output and services handed to a 2D drawable extractor registered with
-  # `Scene#register_drawable`.
+  # `Scene#register_drawable` or `Scene::Drawables#register`.
   #
   # Append operations with `#<<`. Operation transforms are in output
   # coordinates: use the `transform` the extractor receives, which already
@@ -31,7 +31,7 @@ class Garnet::Scene
 
     # :nodoc:
     def prepare(@world : World?, @view : Garnet::Math::Mat4, @bounds, trusted : Bool) : Nil
-      @drawables = @scene.active_drawables(world)
+      @scene.active_drawables(world, @drawables)
       if world
         @visibility = world.count(Components::Visibility) > 0
         @viewport = world.count(Graphics::Components::Viewport) > 0
@@ -86,7 +86,7 @@ class Garnet::Scene
   end
 
   # Output and services handed to a 3D drawable extractor registered with
-  # `Scene#register_drawable_3d`.
+  # `Scene#register_drawable_3d` or `Scene::Drawables#register_3d`.
   class DrawContext3D
     # Projection from world space to clip space for culling.
     getter projection : Garnet::Math::Mat4
@@ -146,9 +146,16 @@ class Garnet::Scene
     # Lower orders extract first within an entity.
     getter order : Int32
     getter? closed = false
+    # :nodoc: Built-in extractors never override a World's registrations.
+    getter? builtin = false
 
     # :nodoc:
     def initialize(@order : Int32)
+    end
+
+    # :nodoc:
+    def builtin! : Nil
+      @builtin = true
     end
 
     # Unregisters the extractor.
@@ -158,6 +165,9 @@ class Garnet::Scene
 
     # :nodoc:
     abstract def present?(world : World?) : Bool
+
+    # :nodoc: Reports whether *other* extracts the same component type.
+    abstract def same_type?(other : DrawableExtractor) : Bool
   end
 
   # :nodoc:
@@ -173,6 +183,10 @@ class Garnet::Scene
 
     def present?(world : World?) : Bool
       world.nil? || world.count(T) > 0
+    end
+
+    def same_type?(other : DrawableExtractor) : Bool
+      other.is_a?(TypedDrawable(T))
     end
 
     def call(entity : Entity, transform : Garnet::Math::Mat4, context : DrawContext) : Nil
@@ -197,6 +211,10 @@ class Garnet::Scene
       world.nil? || world.count(T) > 0
     end
 
+    def same_type?(other : DrawableExtractor) : Bool
+      other.is_a?(TypedDrawable3D(T))
+    end
+
     def call(entity : Entity, transform : Garnet::Math::Mat4, context : DrawContext3D) : Nil
       if component = entity[T]?
         @block.call(entity, component, transform, context)
@@ -209,10 +227,54 @@ class Garnet::Scene
   @drawables : Array(DrawableExtractor2D)? = nil
   @drawables_3d : Array(DrawableExtractor3D)? = nil
 
+  # A `World`'s drawable extractors, consulted by every `Scene` that extracts
+  # that world, so registering once covers all of them. Two worlds keep
+  # separate registrations. Get it with `Scene.drawables(world)`.
+  #
+  # A scene's own registration (`Scene#register_drawable`) for a component
+  # type overrides this world's registrations for that type in that scene's
+  # passes; other scenes still use the world's. Built-in drawables always
+  # run and never override. Extractors from both run in ascending order,
+  # the scene's first when orders tie.
+  #
+  # ```
+  # Garnet::Scene.drawables(world).register(Healthbar, order: 800) do |entity, bar, transform, output|
+  #   output << Garnet::Graphics::PrimitiveOp.new(bar.primitive, transform)
+  # end
+  # ```
+  class Drawables
+    # :nodoc:
+    getter extractors_2d = [] of DrawableExtractor2D
+    # :nodoc:
+    getter extractors_3d = [] of DrawableExtractor3D
+
+    # Registers a 2D extractor for component *type* in this world. Arguments
+    # and block are as for `Scene#register_drawable`. Close the returned
+    # extractor to unregister it.
+    def register(type : T.class, order : Int32 = 1000,
+                 &block : Entity, T, Garnet::Math::Mat4, DrawContext -> Nil) : DrawableExtractor forall T
+      Scene.insert(@extractors_2d, TypedDrawable(T).new(order, block))
+    end
+
+    # Registers a 3D extractor for component *type* in this world. Arguments
+    # and block are as for `Scene#register_drawable_3d`.
+    def register_3d(type : T.class, order : Int32 = 1000,
+                    &block : Entity, T, Garnet::Math::Mat4, DrawContext3D -> Nil) : DrawableExtractor forall T
+      Scene.insert(@extractors_3d, TypedDrawable3D(T).new(order, block))
+    end
+  end
+
+  # *world*'s `Drawables` resource, added on first use.
+  def self.drawables(world : World) : Drawables
+    world.resource(Drawables) { Drawables.new }
+  end
+
   # Registers a 2D extractor for component *type* on this scene. The scene
   # owns its extraction pass, so registrations reach every world this scene
   # extracts and no other scene; register on `Scene::Plugin#scene` to draw a
-  # component in a world.
+  # component in one scene, or with `Scene.drawables(world)` to draw it in
+  # every scene extracting that world. A registration here overrides the
+  # world's registrations for the same *type* (see `Drawables`).
   #
   # The block receives the entity, its component, its output transform (view
   # included) and a `DrawContext` to append operations to. Extractors run in
@@ -251,6 +313,7 @@ class Garnet::Scene
     @drawables ||= begin
       list = [] of DrawableExtractor2D
       Scene.register_builtin_drawables(list)
+      list.each(&.builtin!)
       list
     end
   end
@@ -259,27 +322,34 @@ class Garnet::Scene
     @drawables_3d ||= begin
       list = [] of DrawableExtractor3D
       Scene.register_builtin_drawables_3d(list)
+      list.each(&.builtin!)
       list
     end
   end
 
-  @active_drawables_2d = [] of DrawableExtractor2D
-  @active_drawables_3d = [] of DrawableExtractor3D
-
-  # Active extractors for a pass over *world*, in order.
   # :nodoc:
-  def active_drawables(world : World?) : Array(DrawableExtractor2D)
-    select_active(drawables_2d, world, @active_drawables_2d)
+  # Fills *result* with the active extractors for a pass over *world*: this
+  # scene's, then the world's `Drawables` not overridden by this scene, in
+  # order. Each pass owns its *result*, since nested passes (viewport
+  # captures, nested 3D views) may extract another world mid-iteration.
+  def active_drawables(world : World?, result : Array(DrawableExtractor2D) = [] of DrawableExtractor2D) : Array(DrawableExtractor2D)
+    select_active(drawables_2d, world.try(&.resource?(Drawables)).try(&.extractors_2d), world, result)
   end
 
   # :nodoc:
-  def active_drawables_3d(world : World?) : Array(DrawableExtractor3D)
-    select_active(drawables_3d, world, @active_drawables_3d)
+  def active_drawables_3d(world : World?, result : Array(DrawableExtractor3D) = [] of DrawableExtractor3D) : Array(DrawableExtractor3D)
+    select_active(drawables_3d, world.try(&.resource?(Drawables)).try(&.extractors_3d), world, result)
   end
 
-  private def select_active(list : Array(E), world : World?, result : Array(E)) : Array(E) forall E
+  private def select_active(list : Array(E), shared : Array(E)?, world : World?, result : Array(E)) : Array(E) forall E
     result.clear
     list.each { |extractor| result << extractor if !extractor.closed? && extractor.present?(world) }
+    shared.try &.each do |extractor|
+      next if extractor.closed? || !extractor.present?(world)
+      next if list.any? { |own| !own.builtin? && !own.closed? && own.same_type?(extractor) }
+      index = result.index { |existing| existing.order > extractor.order } || result.size
+      result.insert(index, extractor)
+    end
     result
   end
 

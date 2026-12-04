@@ -79,6 +79,117 @@ describe "Scene drawable registry" do
     worlds[1].resource(Garnet::Scene::RenderQueue).entries.sum(&.drawing.size).should eq(0)
   end
 
+  it "reaches every scene in a world from one World registration" do
+    world = Garnet::World.new
+    sizes = [] of Float32
+    registration = Garnet::Scene.drawables(world).register(Marker, order: 50) do |_entity, marker, transform, output|
+      sizes << marker.size
+      output << DG::PrimitiveOp.new(DG::RectangleClip.new(marker.size, marker.size), transform)
+    end
+    Garnet::Scene.drawables(world).should be(Garnet::Scene.drawables(world))
+    root = world.create
+    world.spawn(Marker.new(3), DS::Transform.new, parent: root)
+    world.spawn(DC::Picture.new(DG::Drawing.new([] of DG::DrawingOp)), DS::Transform.new, parent: root)
+    first, second = Garnet::Scene.new, Garnet::Scene.new
+    first.extract(root).size.should eq(2)
+    second.extract(root).size.should eq(2)
+    sizes.should eq([3_f32, 3_f32])
+
+    registration.close
+    first.extract(root).size.should eq(1)
+    sizes.size.should eq(2)
+  end
+
+  it "lets a scene's registration override the world's for the same type" do
+    world = Garnet::World.new
+    seen = [] of String
+    Garnet::Scene.drawables(world).register(Marker) do |_entity, _marker, transform, output|
+      seen << "world"
+      output << DG::PrimitiveOp.new(DG::RectangleClip.new(1, 1), transform)
+    end
+    root = world.create
+    world.spawn(Marker.new(2), DS::Transform.new, parent: root)
+    overriding = Garnet::Scene.new
+    own = overriding.register_drawable(Marker) do |_entity, _marker, transform, output|
+      seen << "scene"
+      output << DG::PrimitiveOp.new(DG::RectangleClip.new(1, 1), transform)
+    end
+    overriding.extract(root)
+    Garnet::Scene.new.extract(root)
+    seen.should eq(["scene", "world"])
+
+    # Closing the scene's registration restores the world's.
+    seen.clear
+    own.close
+    overriding.extract(root)
+    seen.should eq(["world"])
+  end
+
+  it "runs world and scene extractors for different types in order" do
+    world = Garnet::World.new
+    seen = [] of String
+    root = world.create
+    entity = world.spawn(Marker.new(1), DS::Transform.new, parent: root)
+    entity << Marker3D.new
+    scene = Garnet::Scene.new
+    scene.register_drawable(Marker3D, order: 20) { |_entity, _marker, _transform, _output| seen << "scene 20" }
+    Garnet::Scene.drawables(world).register(Marker, order: 10) { |_entity, _marker, _transform, _output| seen << "world 10" }
+    Garnet::Scene.drawables(world).register(Marker, order: 30) { |_entity, _marker, _transform, _output| seen << "world 30" }
+    scene.extract(root)
+    seen.should eq(["world 10", "scene 20", "world 30"])
+  end
+
+  it "keeps World drawable registrations separate between worlds" do
+    worlds = {Garnet::World.new, Garnet::World.new}
+    sizes = [] of Float32
+    Garnet::Scene.drawables(worlds[0]).register(Marker) do |_entity, marker, _transform, _output|
+      sizes << marker.size
+    end
+    scene = Garnet::Scene.new
+    worlds.each_with_index do |world, index|
+      root = world.create
+      world.spawn(Marker.new(index + 1), DS::Transform.new, parent: root)
+      scene.extract(root)
+    end
+    sizes.should eq([1_f32])
+    worlds[1].resource?(Garnet::Scene::Drawables).should be_nil
+  end
+
+  it "keeps an outer pass's drawables while capturing a viewport from another world" do
+    outer = Garnet::World.new
+    inner = Garnet::World.new
+    source = inner.spawn(DC::Viewport.new(8, 8), DC::Sprite.new(white_region, 2, 2))
+    sizes = [] of Float32
+    Garnet::Scene.drawables(outer).register(Marker) do |_entity, marker, transform, output|
+      sizes << marker.size
+      output << DG::PrimitiveOp.new(DG::RectangleClip.new(marker.size, marker.size), transform)
+    end
+    consumer = outer.spawn(DC::Surface.new(source), Marker.new(5))
+    drawing = Garnet::Scene.new.extract(consumer)
+    sizes.should eq([5_f32])
+    drawing.size.should eq(2)
+    drawing[0].should be_a(DG::SurfaceOp)
+  end
+
+  it "registers 3D drawables on a World for every scene" do
+    world = Garnet::World.new
+    root = world.create
+    camera = world.spawn(DS::Camera3D.orthographic(10), DS::Transform3D.new(0, 0, 6), parent: root)
+    world.spawn(Marker3D.new, DS::Transform3D.new(1, 0, 0), parent: root)
+    registration = Garnet::Scene.drawables(world).register_3d(Marker3D) do |_entity, _marker, transform, output|
+      output << DG::Draw3D.new(DG::Mesh3D::PLANE, transform, material: DG::Material3D.new)
+    end
+    target = DG::RenderTarget.new(32, 32)
+    Garnet::Scene.new.extract_3d(root, camera, target).draws.size.should eq(1)
+    Garnet::Scene.new.extract_3d(root, camera, target).draws.size.should eq(1)
+
+    overriding = Garnet::Scene.new
+    overriding.register_drawable_3d(Marker3D) { |_entity, _marker, _transform, _output| }
+    overriding.extract_3d(root, camera, target).draws.should be_empty
+    registration.close
+    Garnet::Scene.new.extract_3d(root, camera, target).draws.should be_empty
+  end
+
   it "sorts children only by Z and keeps insertion order otherwise" do
     world = Garnet::World.new
     root = world.create
