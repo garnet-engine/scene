@@ -398,12 +398,16 @@ class Garnet::Scene
   end
 
   # *material* of draw *index* as the entity's `MaterialRef3D` (resolved
-  # through the world's `MaterialLibrary3D`) and `ShaderMaterial3D` change it.
+  # through the world's `MaterialLibrary3D`), `ShaderMaterial3D` and
+  # `Lightmapped3D` change it.
   private def self.entity_material(entity : Entity, index : Int32, material : Graphics::Material3D) : Graphics::Material3D
     if (ref = entity[Components::MaterialRef3D]?) && (library = entity.world.try(&.resource?(MaterialLibrary3D)))
       material = library.apply(ref, index, material)
     end
     entity[Components::ShaderMaterial3D]?.try { |shader| material = shader.apply(material) }
+    if (baked = entity[Components::Lightmapped3D]?.try(&.lightmap_for(index))) && material.lightmap != baked
+      material = material.with_lightmap(baked)
+    end
     material
   end
 
