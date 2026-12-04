@@ -80,11 +80,11 @@ class Garnet::Scene
     def build(world : Garnet::World) : Nil
       @world = world
       world.on_add(Components::Model3D) { |entity, model| sync_model(entity, model) }
-      world.on_remove(Components::Model3D) { |entity, _| @loaded.delete(entity.object_id) }
+      world.on_remove(Components::Model3D) { |entity, _| @loaded.delete(entity.id) }
       world.schedule.add(:prepare_render, order: -48, name: "garnet.model3d.sync") do |w, _|
         w.query(Components::Model3D) do |entity, model|
           next if entity.dead?
-          if @loaded[entity.object_id]? != model || !entity.has_component?(Components::Drawables3D)
+          if @loaded[entity.id]? != model || !entity.has_component?(Components::Drawables3D)
             sync_model(entity, model)
           end
         end
@@ -133,7 +133,7 @@ class Garnet::Scene
                    d
                  end
         entity << Components::Drawables3D.new(scaled)
-        @loaded[entity.object_id] = model
+        @loaded[entity.id] = model
       end
     end
 

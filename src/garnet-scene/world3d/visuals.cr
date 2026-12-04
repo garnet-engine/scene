@@ -226,11 +226,11 @@ class Garnet::Scene
 
     def build(world : Garnet::World) : Nil
       world.on_add(Components::LightShaft3D) { |entity, shaft| sync_shaft(entity, shaft) }
-      world.on_remove(Components::LightShaft3D) { |entity, _| @built.delete(entity.object_id) }
+      world.on_remove(Components::LightShaft3D) { |entity, _| @built.delete(entity.id) }
       world.schedule.add(:prepare_render, order: -34, name: "garnet.light_shafts3d.sync") do |w, _|
         w.query(Components::LightShaft3D) do |entity, shaft|
           next if entity.dead?
-          if @built[entity.object_id]? != shaft || !entity.has_component?(Components::Drawables3D)
+          if @built[entity.id]? != shaft || !entity.has_component?(Components::Drawables3D)
             sync_shaft(entity, shaft)
           end
         end
@@ -269,7 +269,7 @@ class Garnet::Scene
         draws << G::Draw3D.new(mesh, mat, material: material)
       end
       entity << Components::Drawables3D.new(draws)
-      @built[entity.object_id] = shaft
+      @built[entity.id] = shaft
     end
   end
 
@@ -478,8 +478,8 @@ class Garnet::Scene
 
     def build(world : Garnet::World) : Nil
       ctrl = world.resource(AtmosphereController) { @controller }
-      world.on_remove(Components::Light3D) { |entity, _| @base_point_intensities.delete(entity.object_id) }
-      world.on_remove(Components::PostProcess3D) { |entity, _| @base_bloom_intensities.delete(entity.object_id) }
+      world.on_remove(Components::Light3D) { |entity, _| @base_point_intensities.delete(entity.id) }
+      world.on_remove(Components::PostProcess3D) { |entity, _| @base_bloom_intensities.delete(entity.id) }
       world.on_add(Components::AtmospherePresets3D) do |_, presets|
         if !presets.active.empty?
           ctrl.set_mood(world, presets.active, instant: true)
@@ -513,7 +513,7 @@ class Garnet::Scene
             G::Light3D.directional(preset.sun_direction, preset.sun_color, preset.sun_intensity)
           )
         elsif comp.light.point?
-          base = @base_point_intensities[entity.object_id] ||= comp.light.intensity
+          base = @base_point_intensities[entity.id] ||= comp.light.intensity
           l = comp.light
           entity << Components::Light3D.new(
             G::Light3D.point(l.vector, l.range, l.color, base * point_scale)
@@ -537,7 +537,7 @@ class Garnet::Scene
         next if entity.dead?
         tone = pp.tone_map.try { |tm| G::ToneMap.new(exposure: preset.exposure, mode: tm.mode) }
         bloom = pp.bloom.try do |b|
-          base_bi = @base_bloom_intensities[entity.object_id] ||= b.intensity
+          base_bi = @base_bloom_intensities[entity.id] ||= b.intensity
           G::Bloom.new(threshold: b.threshold, knee: b.knee, intensity: base_bi * bloom_scale, levels: b.levels, radius: b.radius)
         end
         lut = if (id = preset.lut_asset) && (tex = @texture_resolver.try(&.call(id)))

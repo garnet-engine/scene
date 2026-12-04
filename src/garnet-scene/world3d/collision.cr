@@ -76,6 +76,25 @@ class Garnet::Scene
                             above : Float32? = nil, ignore : Garnet::Entity? = nil,
                             iterations : Int32 = 3) : Tuple(Float32, Float32)
 
+    # Moves an upright character (a capsule of *radius* and total *height*
+    # standing with its feet at *feet*) by *delta*, and returns where its
+    # feet end up and whether they rest on a collider.
+    #
+    # Colliders block the character's whole height: one it would pass
+    # under or over doesn't block. It steps up onto colliders no higher
+    # than *step* above its feet, and while standing on one it follows the
+    # one below within *step* as it walks. It doesn't fall: callers combine
+    # the result with ground they track themselves (`CollisionWorld3D#move`).
+    #
+    # This default slides the column at the feet with `#resolve_xz`, letting
+    # anything lower than `feet.y + step` pass, and never reports ground.
+    # Collision engines override it with a real character sweep.
+    def move(world : Garnet::World, feet : Garnet::Math::Vec3, delta : Garnet::Math::Vec3, radius : Float32,
+             height : Float32, *, step : Float32, ignore : Garnet::Entity? = nil) : Tuple(Garnet::Math::Vec3, Bool)
+      x, z = resolve_xz(world, feet.x + delta.x, feet.z + delta.z, radius, above: feet.y + step, ignore: ignore)
+      {Garnet::Math::Vec3.new(x, feet.y, z), false}
+    end
+
     # The XZ footprints of the solid colliders, for work off the World.
     abstract def footprints(world : Garnet::World) : Array(Footprint3D)
 
