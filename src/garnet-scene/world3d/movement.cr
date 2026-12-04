@@ -4,49 +4,6 @@ require "./visuals"
 
 class Garnet::Scene
   module Components
-    # Deprecated: use the physics collider of `garnet-physics3d-scene`
-    # (`Garnet::Physics3D::Scene::Collider`), which `CollisionWorld3D` reads
-    # through `Obstacles3D`.
-    #
-    # Pure data component defining a solid or queryable 3D collision volume
-    # attached to an entity. Moving or rotating the entity automatically moves
-    # and rotates its collider.
-    struct Collider3D < Garnet::Component
-      alias V = Garnet::Math::Vec3
-
-      enum Shape
-        Box
-        Cylinder
-        Sphere
-      end
-
-      getter shape : Shape
-      getter half_extents : V
-      getter radius : Float32
-      getter height : Float32
-      getter offset : V
-      getter? solid : Bool
-      getter tag : String
-
-      def initialize(@shape = Shape::Box,
-                     @half_extents = V.new(1.0_f32, 1.0_f32, 1.0_f32),
-                     @radius = 1.0_f32, @height = 2.0_f32,
-                     @offset = V.new, @solid = true, @tag = "")
-      end
-
-      def self.box(hx : Float32, hy : Float32, hz : Float32, *, offset = V.new, solid = true, tag = "") : self
-        new(Shape::Box, V.new(hx, hy, hz), {hx, hz}.max, hy * 2_f32, offset, solid, tag)
-      end
-
-      def self.cylinder(radius : Float32, height : Float32 = 2.0_f32, *, offset = V.new, solid = true, tag = "") : self
-        new(Shape::Cylinder, V.new(radius, height * 0.5_f32, radius), radius, height, offset, solid, tag)
-      end
-
-      def self.sphere(radius : Float32, *, offset = V.new, solid = true, tag = "") : self
-        new(Shape::Sphere, V.new(radius, radius, radius), radius, radius * 2_f32, offset, solid, tag)
-      end
-    end
-
     # Pure data component marking an elevated walkable deck, pier, bridge, or
     # sloped stair ramp attached to an entity.
     struct WalkSurface3D < Garnet::Component
@@ -128,18 +85,18 @@ class Garnet::Scene
     property step_clearance : Float32? = nil
 
     @scene = Garnet::Scene.new
-    @legacy = LegacyObstacles.new
 
-    # The obstacles answering queries for *world*.
-    def obstacles(world : Garnet::World) : Obstacles3D
-      world.resource?(Obstacles3D) || @legacy
+    # The obstacles answering queries for *world*, or `nil` when no
+    # collision engine installed any (then nothing blocks).
+    def obstacles(world : Garnet::World) : Obstacles3D?
+      world.resource?(Obstacles3D)
     end
 
     # Returns true if a circle at `(x, z)` with *radius* overlaps a solid
     # collider. With *above*, only colliders reaching higher than it count.
     def blocked?(world : Garnet::World, x : Float32, z : Float32, radius : Float32,
                  *, ignore : Garnet::Entity? = nil, above : Float32? = nil) : Bool
-      obstacles(world).blocked?(world, x, z, radius, above: above, ignore: ignore)
+      !!obstacles(world).try(&.blocked?(world, x, z, radius, above: above, ignore: ignore))
     end
 
     # Resolves XZ overlap for a moving circle with its feet at *pos* and
@@ -148,8 +105,9 @@ class Garnet::Scene
     # don't block.
     def resolve_xz(world : Garnet::World, pos : V, radius : Float32,
                    *, ignore : Garnet::Entity? = nil, iterations : Int32 = 3) : V
+      obstacles = obstacles(world) || return pos
       above = step_clearance.try { |clearance| pos.y + clearance }
-      x, z = obstacles(world).resolve_xz(world, pos.x, pos.z, radius,
+      x, z = obstacles.resolve_xz(world, pos.x, pos.z, radius,
         above: above, ignore: ignore, iterations: iterations)
       V.new(x, pos.y, z)
     end
@@ -186,103 +144,12 @@ class Garnet::Scene
     # The solid colliders' footprints as a `CollisionSnapshot`, which
     # answers `blocked?` without touching the World.
     def snapshot(world : Garnet::World) : CollisionSnapshot
-      CollisionSnapshot.new(obstacles(world).footprints(world))
+      CollisionSnapshot.new(obstacles(world).try(&.footprints(world)) || [] of Footprint3D)
     end
 
     # Changes whenever the solid colliders' footprints change.
     def signature(world : Garnet::World) : UInt64
-      obstacles(world).signature(world)
-    end
-  end
-
-  # `Obstacles3D` over the deprecated `Components::Collider3D`, used when no
-  # collision engine installs obstacles. Queries ignore height, as before.
-  class LegacyObstacles < Obstacles3D
-    @scene = Garnet::Scene.new
-
-    def blocked?(world : Garnet::World, x : Float32, z : Float32, radius : Float32, *,
-                 above : Float32? = nil, ignore : Garnet::Entity? = nil) : Bool
-      hit = false
-      each_footprint(world, ignore) do |footprint|
-        if footprint.overlaps?(x, z, radius)
-          hit = true
-          break
-        end
-      end
-      hit
-    end
-
-    def resolve_xz(world : Garnet::World, x : Float32, z : Float32, radius : Float32, *,
-                   above : Float32? = nil, ignore : Garnet::Entity? = nil,
-                   iterations : Int32 = 3) : Tuple(Float32, Float32)
-      iterations.times do
-        moved = false
-        each_footprint(world, ignore) do |footprint|
-          px, pz = footprint.pushout(x, z, radius)
-          if px != 0_f32 || pz != 0_f32
-            x += px
-            z += pz
-            moved = true
-          end
-        end
-        break unless moved
-      end
-      {x, z}
-    end
-
-    def footprints(world : Garnet::World) : Array(Footprint3D)
-      found = [] of Footprint3D
-      each_footprint(world, nil) { |footprint| found << footprint }
-      found
-    end
-
-    def signature(world : Garnet::World) : UInt64
-      hash = 14695981039346656037_u64
-      each_footprint(world, nil) { |footprint| hash = (hash ^ footprint.hash) &* 1099511628211_u64 }
-      hash
-    end
-
-    private def each_footprint(world : Garnet::World, ignore : Garnet::Entity?, & : Footprint3D ->) : Nil
-      world.query(Components::Collider3D) do |entity, col|
-        next if entity.dead? || !col.solid? || entity.same?(ignore)
-        yield LegacyObstacles.footprint(@scene.world_transform_3d(entity), col)
-      end
-    end
-
-    # The XZ footprint of collider *col* whose world transform is *mat*.
-    def self.footprint(mat : Garnet::Math::Mat4, col : Components::Collider3D) : Footprint3D
-      cx = mat[0, 3] + col.offset.x
-      cz = mat[2, 3] + col.offset.z
-      sx = {::Math.sqrt(mat[0, 0] * mat[0, 0] + mat[2, 0] * mat[2, 0]).to_f32, 0.001_f32}.max
-      sz = {::Math.sqrt(mat[0, 2] * mat[0, 2] + mat[2, 2] * mat[2, 2]).to_f32, 0.001_f32}.max
-      case col.shape
-      in .cylinder?, .sphere?
-        Footprint3D.circle(cx, cz, col.radius * {sx, sz}.max)
-      in .box?
-        yaw = ::Math.atan2(mat[0, 2].to_f64, mat[2, 2].to_f64).to_f32
-        Footprint3D.new(cx, cz, col.half_extents.x * sx, col.half_extents.z * sz, yaw)
-      end
-    end
-  end
-
-  # Deprecated: `CharacterController3DPlugin` and the behavior plugins
-  # create `CollisionWorld3D` when they need it.
-  #
-  # Swappable plugin installing `CollisionWorld3D` as a World resource.
-  class Collision3DPlugin
-    include Garnet::Plugin
-
-    getter collision : CollisionWorld3D
-
-    def initialize(@collision : CollisionWorld3D = CollisionWorld3D.new)
-    end
-
-    def build(world : Garnet::World) : Nil
-      world.resource(CollisionWorld3D) { @collision }
-    end
-
-    def close(world : Garnet::World) : Nil
-      world.remove_resource(CollisionWorld3D) if world.resource?(CollisionWorld3D).same?(@collision)
+      obstacles(world).try(&.signature(world)) || 0_u64
     end
   end
 

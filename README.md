@@ -481,9 +481,10 @@ collider it overlaps blocks it, whatever its height. Set `step_clearance`
 clearance block, letting it walk over floors and curbs; this needs colliders
 whose heights match their props.
 
-`Components::Collider3D` and `Collision3DPlugin` are deprecated. Without an
-`Obstacles3D` resource, `CollisionWorld3D` still reads `Collider3D`
-footprints and ignores height, as before.
+Without an `Obstacles3D` resource nothing blocks movers; ground snapping
+still works. The former `Components::Collider3D` and `Collision3DPlugin`
+were removed: use `Garnet::Physics3D::Scene::Collider`, whose scene data
+(`garnet.collider3d` version 2) loads version 1 documents unchanged.
 
 ## Shared materials
 
