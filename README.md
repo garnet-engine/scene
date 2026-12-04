@@ -471,15 +471,24 @@ results are the same, and they still come at once.
 
 `CollisionWorld3D` answers the movement queries of
 `CharacterController3DPlugin`, `CameraFollow3DPlugin` and the
-`garnet-behaviors` agents: `blocked?`, `resolve_xz`, `sample_ground_y` and
-`snapshot`. Ground comes from `TerrainSampler` and `WalkSurface3D`. Solid
-obstacles come from the World's `Obstacles3D` resource, which a collision
-engine installs: `garnet-physics3d-scene` answers from its physics
-colliders. Queries are planar. A mover is a vertical column, and any
+`garnet-behaviors` agents: `move`, `blocked?`, `resolve_xz`,
+`sample_ground_y` and `snapshot`. Ground comes from `TerrainSampler` and
+`WalkSurface3D`. Solid obstacles come from the World's `Obstacles3D`
+resource, which a collision engine installs: `garnet-physics3d-scene`
+answers from its physics colliders.
+
+By default queries are planar. A mover is a vertical column, and any
 collider it overlaps blocks it, whatever its height. Set `step_clearance`
-(for example 0.25) so only colliders rising above the mover's feet plus that
-clearance block, letting it walk over floors and curbs; this needs colliders
-whose heights match their props.
+(for example 0.3) to make movement height-aware; this needs colliders whose
+heights match their props. `CollisionWorld3D#move`, which
+`CharacterController3DPlugin` uses, then moves an upright capsule of the
+controller's `radius` and `height` through `Obstacles3D#move`
+(garnet-physics3d-scene runs Rapier's kinematic character controller): it
+slides along walls, climbs slopes, steps onto colliders up to the clearance
+high and stands on them, and walks under colliders above its head. It stands
+on the higher of the collider below it and `sample_ground_y`. The column
+queries take the clearance too: only colliders rising above the mover's feet
+plus the clearance block.
 
 Without an `Obstacles3D` resource nothing blocks movers; ground snapping
 still works. The former `Components::Collider3D` and `Collision3DPlugin`

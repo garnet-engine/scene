@@ -19,12 +19,17 @@ class Garnet::Scene
     end
 
     # Pure data component configuring top-down / HD-2D / 3D character movement.
+    #
+    # The character is an upright capsule of `radius` and total `height`
+    # standing on its transform's position. Height matters once
+    # `CollisionWorld3D#step_clearance` is set (see `CollisionWorld3D#move`).
     struct CharacterController3D < Garnet::Component
       alias V = Garnet::Math::Vec3
 
       getter move_speed : Float32
       getter sprint_speed : Float32
       getter radius : Float32
+      getter height : Float32
       getter acceleration : Float32
       getter? input_enabled : Bool
       getter velocity : V
@@ -32,7 +37,7 @@ class Garnet::Scene
 
       def initialize(@move_speed = 7.5_f32, @sprint_speed = 11.5_f32, @radius = 0.45_f32,
                      @acceleration = 18.0_f32, @input_enabled = true,
-                     @velocity = V.new, @facing = V.new(0_f32, 0_f32, 1_f32))
+                     @velocity = V.new, @facing = V.new(0_f32, 0_f32, 1_f32), *, @height = 1.8_f32)
       end
 
       def moving? : Bool
@@ -41,7 +46,7 @@ class Garnet::Scene
 
       def with_motion(velocity : V, facing : V) : self
         CharacterController3D.new(@move_speed, @sprint_speed, @radius, @acceleration,
-          @input_enabled, velocity, facing)
+          @input_enabled, velocity, facing, height: @height)
       end
     end
 
@@ -71,17 +76,19 @@ class Garnet::Scene
   # `TerrainSampler` and elevated `WalkSurface3D` decks and ramps.
   #
   # `garnet-physics3d-scene` supplies the obstacles from its physics
-  # colliders. Queries are planar: a mover is a vertical column. By default
-  # any collider it overlaps blocks it, whatever its height; with a
-  # `step_clearance`, only colliders rising above the mover's feet plus that
-  # clearance do.
+  # colliders. By default queries are planar: a mover is a vertical column
+  # and any collider it overlaps blocks it, whatever its height. With a
+  # `step_clearance` movement is height-aware (`#move`): a mover is a
+  # capsule that steps onto colliders up to that high, stands on them and
+  # passes under ones above its head.
   class CollisionWorld3D
     alias V = Garnet::Math::Vec3
 
     # Height above a mover's feet that colliders must reach to block it, so
     # floors and curbs below it don't. `nil` (the default) ignores height,
     # as authored colliders have always behaved; set it once colliders'
-    # vertical extents match their props.
+    # vertical extents match their props, which turns on `#move`'s
+    # height-aware path.
     property step_clearance : Float32? = nil
 
     @scene = Garnet::Scene.new
@@ -110,6 +117,29 @@ class Garnet::Scene
       x, z = obstacles.resolve_xz(world, pos.x, pos.z, radius,
         above: above, ignore: ignore, iterations: iterations)
       V.new(x, pos.y, z)
+    end
+
+    # Moves a character with its feet at *pos* by *delta* (only X and Z are
+    # used) and returns its new feet position, standing on the ground.
+    #
+    # Without a `step_clearance` the character is a column: it slides out of
+    # every collider it overlaps (`#resolve_xz`) and stands on
+    # `#sample_ground_y`. With one it is an upright capsule of *radius* and
+    # *height*, moved by `Obstacles3D#move`: colliders lower than the
+    # clearance are stepped onto and stood on, and ones above its head don't
+    # block. It stands on the higher of the collider under it and
+    # `#sample_ground_y`.
+    def move(world : Garnet::World, pos : V, delta : V, radius : Float32, height : Float32 = 1.8_f32,
+             *, ignore : Garnet::Entity? = nil) : V
+      target = V.new(pos.x + delta.x, pos.y, pos.z + delta.z)
+      unless (clearance = step_clearance) && (obstacles = obstacles(world))
+        resolved = resolve_xz(world, target, radius, ignore: ignore)
+        return V.new(resolved.x, sample_ground_y(world, resolved.x, resolved.z, pos.y), resolved.z)
+      end
+      feet, on_collider = obstacles.move(world, pos, V.new(delta.x, 0_f32, delta.z), radius, height,
+        step: clearance, ignore: ignore)
+      ground = sample_ground_y(world, feet.x, feet.z, feet.y)
+      V.new(feet.x, on_collider ? {feet.y, ground}.max : ground, feet.z)
     end
 
     # Samples walkable ground Y at `(x, z)` across `TerrainSampler` and all
@@ -155,7 +185,8 @@ class Garnet::Scene
 
   # Swappable behavior plugin moving `CharacterController3D` entities from
   # `Input::Devices` (WASD/Arrows + Shift) or a custom *input_provider*,
-  # resolving against `CollisionWorld3D`, snapping to `sample_ground_y`, and
+  # through `CollisionWorld3D#move` (height-aware once it has a
+  # `step_clearance`), standing on the ground it finds, and
   # syncing `Flipbook3D` directional animation rows automatically.
   class CharacterController3DPlugin
     include Garnet::Plugin
@@ -196,10 +227,8 @@ class Garnet::Scene
           vz = 0_f32 if vz.abs < 0.01_f32 && target_vz == 0_f32
 
           pos = @scene.world_position_3d(entity)
-          desired = Garnet::Math::Vec3.new(pos.x + vx * dt, pos.y, pos.z + vz * dt)
-          resolved = collision.resolve_xz(w, desired, ctrl.radius, ignore: entity)
-          ground_y = collision.sample_ground_y(w, resolved.x, resolved.z, pos.y)
-          final_pos = Garnet::Math::Vec3.new(resolved.x, ground_y, resolved.z)
+          final_pos = collision.move(w, pos, Garnet::Math::Vec3.new(vx * dt, 0_f32, vz * dt), ctrl.radius, ctrl.height,
+            ignore: entity)
 
           facing = if mag > 0.05_f32
                      Garnet::Math::Vec3.new(in_x / {mag, 1.0_f32}.max, 0_f32, in_z / {mag, 1.0_f32}.max)
@@ -259,7 +288,7 @@ class Garnet::Scene
     @initialized = Set(UInt64).new
 
     def build(world : Garnet::World) : Nil
-      world.on_remove(Components::CameraFollow3D) { |entity, _| @initialized.delete(entity.object_id) }
+      world.on_remove(Components::CameraFollow3D) { |entity, _| @initialized.delete(entity.id) }
       world.schedule.add(:post_update, order: 50, name: "garnet.camera_follow3d.update") do |w, seconds|
         dt = seconds.clamp(0_f32, 0.1_f32)
         default_target = find_default_target(w)
@@ -288,8 +317,8 @@ class Garnet::Scene
             )
           end
 
-          pos = if !@initialized.includes?(entity.object_id) || follow.smoothing <= 0_f32 || dt <= 0_f32
-                  @initialized << entity.object_id
+          pos = if !@initialized.includes?(entity.id) || follow.smoothing <= 0_f32 || dt <= 0_f32
+                  @initialized << entity.id
                   desired
                 else
                   cur = @scene.world_position_3d(entity)

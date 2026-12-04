@@ -305,7 +305,7 @@ class Garnet::Scene
     end
 
     def register_splat(entity : Garnet::Entity, texture : Garnet::Graphics::Texture?) : Nil
-      register_splat_grid(entity.object_id, texture.try { |value| TerrainSampler.splat_grid(value) })
+      register_splat_grid(entity.id, texture.try { |value| TerrainSampler.splat_grid(value) })
     end
 
     # Records the decoded splatmap of terrain entity *entity_id* (or forgets it for `nil`).
@@ -340,7 +340,7 @@ class Garnet::Scene
       patches = [] of TerrainSnapshot::Patch
       world.query(Components::Terrain3D) do |entity, terrain|
         next if entity.dead?
-        patches << TerrainSnapshot::Patch.new(@scene.world_position_3d(entity), terrain, @splats[entity.object_id]?)
+        patches << TerrainSnapshot::Patch.new(@scene.world_position_3d(entity), terrain, @splats[entity.id]?)
       end
       TerrainSnapshot.new(patches)
     end
@@ -352,7 +352,7 @@ class Garnet::Scene
       best_g : Float32? = nil
       world.query(Components::Terrain3D) do |entity, terrain|
         next if entity.dead?
-        grid = @splats[entity.object_id]?
+        grid = @splats[entity.id]?
         next unless grid
         origin = @scene.world_position_3d(entity)
         lx = world_x - origin.x
@@ -432,17 +432,17 @@ class Garnet::Scene
       world.resource(TerrainSampler) { @sampler }
       world.on_add(Components::Terrain3D) { |entity, terrain| sync_entity(entity, terrain, world.jobs) }
       world.on_remove(Components::Terrain3D) do |entity, _|
-        @built.delete(entity.object_id)
-        @pending.delete(entity.object_id)
+        @built.delete(entity.id)
+        @pending.delete(entity.id)
         @sampler.settling = @pending.size
-        @sampler.unregister_splat(entity.object_id)
+        @sampler.unregister_splat(entity.id)
       end
       world.schedule.add(:prepare_render, order: -50, name: "garnet.terrain3d.sync") do |w, _|
         attach_finished
         w.query(Components::Terrain3D) do |entity, terrain|
           next if entity.dead?
-          next if @pending[entity.object_id]?.try(&.terrain.==(terrain))
-          if @built[entity.object_id]? != terrain || !entity.has_component?(Components::Drawables3D)
+          next if @pending[entity.id]?.try(&.terrain.==(terrain))
+          if @built[entity.id]? != terrain || !entity.has_component?(Components::Drawables3D)
             sync_entity(entity, terrain, w.jobs)
           end
         end
@@ -473,7 +473,7 @@ class Garnet::Scene
       normal_atlas = terrain.normal_atlas_texture || terrain.normal_atlas_asset.try { |id| @texture_resolver.try(&.call(id)) }
       splat = terrain.splat_texture || terrain.splat_asset.try { |id| @texture_resolver.try(&.call(id)) }
       future = jobs.submit { Terrain3DPlugin.prepare(terrain, atlas, normal_atlas, splat) }
-      @pending[entity.object_id] = Pending.new(entity, terrain, future)
+      @pending[entity.id] = Pending.new(entity, terrain, future)
       @sampler.settling = @pending.size
       attach_finished
     end
@@ -491,7 +491,7 @@ class Garnet::Scene
 
     private def attach(entity : Garnet::Entity, terrain : Components::Terrain3D, prepared : Prepared) : Nil
       mesh, atlas, normal_atlas, splat = prepared.mesh, prepared.atlas, prepared.normal_atlas, prepared.splat
-      @sampler.register_splat_grid(entity.object_id, prepared.grid)
+      @sampler.register_splat_grid(entity.id, prepared.grid)
       material = if atlas && splat
                    G::Materials3D.terrain_splat(atlas, splat,
                      normal_atlas: normal_atlas, normal_scale: terrain.normal_scale,
@@ -501,7 +501,7 @@ class Garnet::Scene
                    G::Material3D.new(terrain.tint, atlas, casts_shadow: false, double_sided: false)
                  end
       entity << Components::Drawables3D.new([G::Draw3D.new(mesh, material: material)])
-      @built[entity.object_id] = terrain
+      @built[entity.id] = terrain
     end
 
     private def self.ensure_linear_texture(texture : G::Texture) : G::Texture
@@ -560,11 +560,11 @@ class Garnet::Scene
 
     def build(world : Garnet::World) : Nil
       world.on_add(Components::WaterPlane3D) { |entity, water| sync_entity(entity, water) }
-      world.on_remove(Components::WaterPlane3D) { |entity, _| @built.delete(entity.object_id) }
+      world.on_remove(Components::WaterPlane3D) { |entity, _| @built.delete(entity.id) }
       world.schedule.add(:prepare_render, order: -45, name: "garnet.water3d.sync") do |w, _|
         w.query(Components::WaterPlane3D) do |entity, water|
           next if entity.dead?
-          if @built[entity.object_id]? != water || !entity.has_component?(Components::Drawables3D)
+          if @built[entity.id]? != water || !entity.has_component?(Components::Drawables3D)
             sync_entity(entity, water)
           end
         end
@@ -587,7 +587,7 @@ class Garnet::Scene
         clarity: water.clarity,
       )
       entity << Components::Drawables3D.new([G::Draw3D.new(mesh, material: material)])
-      @built[entity.object_id] = water
+      @built[entity.id] = water
     end
   end
 
@@ -620,8 +620,8 @@ class Garnet::Scene
     # Without worker threads the scatter runs inline.
     def build(world : Garnet::World) : Nil
       world.on_remove(Components::FoliageField3D) do |entity, _|
-        @built.delete(entity.object_id)
-        @pending.delete(entity.object_id)
+        @built.delete(entity.id)
+        @pending.delete(entity.id)
       end
       # Wind sway follows the world's time scale.
       world.schedule.add(:prepare_render, order: -40, name: "garnet.foliage3d.sync", delta: :scaled) do |w, seconds|
@@ -634,17 +634,17 @@ class Garnet::Scene
         snapshots = nil.as(Tuple(TerrainSnapshot?, CollisionSnapshot?)?)
         w.query(Components::FoliageField3D) do |entity, field|
           next if entity.dead?
-          if pending = @pending[entity.object_id]?
+          if pending = @pending[entity.id]?
             next if pending.field == field && (!field.exclude_colliders? || pending.collider_sig == collider_sig)
           end
-          prev = @built[entity.object_id]?
+          prev = @built[entity.id]?
           if prev.nil? || prev[0] != field || (field.exclude_colliders? && prev[1] != collider_sig) ||
              !entity.has_component?(Components::Drawables3D)
             snapshots ||= {w.resource?(TerrainSampler).try(&.snapshot(w)), w.resource?(CollisionWorld3D).try(&.snapshot(w))}
             terrain, collision = snapshots
             origin = @scene.world_position_3d(entity)
             future = w.jobs.submit { Foliage3DPlugin.scatter(field, origin, terrain, collision) }
-            @pending[entity.object_id] = Pending.new(entity, field, collider_sig, future)
+            @pending[entity.id] = Pending.new(entity, field, collider_sig, future)
           end
         end
         attach_finished
