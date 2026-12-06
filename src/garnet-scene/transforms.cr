@@ -101,9 +101,16 @@ class Garnet::Scene
   # entities whose local frame components changed (by component revision),
   # were added or removed, or were reparented, plus their descendants.
   module Transforms
+    # Default entity count at which level-sorted parallel transform propagation
+    # dispatches depth levels across `World#jobs` worker threads.
+    DEFAULT_PARALLEL_THRESHOLD = 256
+
     # :nodoc:
     class State
       property revision = 0_u64
+      property levels_structure_revision = 0_u64
+      getter levels = [] of Array(Entity)
+      property parallel_threshold : Int32 = DEFAULT_PARALLEL_THRESHOLD
     end
 
     # :nodoc:
@@ -162,26 +169,167 @@ class Garnet::Scene
 
     # Recomputes stale `GlobalTransform` and `GlobalTransform3D` values in *world*.
     #
+    # When hierarchy structure is unchanged and the world has enough entities
+    # (`>= parallel_threshold`) with a parallel `Jobs` pool, propagates each
+    # hierarchy depth level concurrently via `World#jobs.parallel_for` writing
+    # disjoint `GlobalTransform` / `GlobalTransform3D` slots with zero locks.
+    #
     # `Scene::Plugin` runs this in `PostUpdate` and again before extraction.
     # Call it directly when driving a world without the plugin.
-    def self.propagate(world : World) : Nil
+    def self.propagate(world : World, *, parallel_threshold : Int32? = nil) : Nil
       state = world.resource(State) { State.new }
       # Nothing at all changed since the previous pass (including hierarchy).
       return if state.revision != 0 && world.revision == state.revision
       baseline = state.revision
       stamp = world.revision
       stores = Stores.of(world)
-      world.boundary do
-        if baseline != 0 && world.structure_revision <= baseline
-          # Only component values changed: recompute just the moved subtrees.
-          incremental(world, stores, baseline, stamp)
+      threshold = parallel_threshold || state.parallel_threshold
+
+      if baseline != 0 && world.structure_revision <= baseline
+        if world.jobs.parallel? && world.entity_count >= threshold && stores.global
+          ensure_levels(world, state)
+          propagate_levels_parallel(world, stores, state.levels, baseline, stamp, threshold)
         else
+          world.boundary do
+            # Only component values changed: recompute just the moved subtrees.
+            incremental(world, stores, baseline, stamp)
+          end
+        end
+      else
+        world.boundary do
           world.roots.each do |root|
             visit(world, stores, root, IDENTITY, nil, false, false, baseline, stamp)
           end
         end
+        state.levels_structure_revision = 0_u64
       end
       state.revision = world.revision
+    end
+
+    # Returns the cached depth-sorted hierarchy levels for *world*, rebuilding
+    # them only when `World#structure_revision` has advanced.
+    def self.levels(world : World) : Array(Array(Entity))
+      state = world.resource(State) { State.new }
+      ensure_levels(world, state)
+      state.levels
+    end
+
+    private def self.ensure_levels(world : World, state : State) : Nil
+      return if state.levels_structure_revision == world.structure_revision && !state.levels.empty?
+      levels = state.levels
+      levels.clear
+      current = [] of Entity
+      world.each_root { |root| current << root unless root.dead? }
+      until current.empty?
+        levels << current
+        next_level = [] of Entity
+        current.each do |entity|
+          entity.children.each { |child| next_level << child unless child.dead? }
+        end
+        current = next_level
+      end
+      state.levels_structure_revision = world.structure_revision
+    end
+
+    # Propagates transforms level-by-level in parallel across `world.jobs`.
+    # Every entity at depth `d` reads only its parent's already-updated
+    # `GlobalTransform` / `GlobalTransform3D` at depth `d - 1` and writes its
+    # own pre-allocated slot in place — disjoint memory, zero locks.
+    private def self.propagate_levels_parallel(
+      world : World,
+      stores : Stores,
+      levels : Array(Array(Entity)),
+      baseline : UInt64,
+      stamp : UInt64,
+      threshold : Int32,
+    ) : Nil
+      global = stores.global || return
+      global_3d = stores.global_3d
+      levels.each do |level|
+        count = level.size
+        next if count == 0
+        if count >= threshold && world.jobs.parallel?
+          chunk_size = ::Math.max(32, count // ((world.jobs.worker_count + 1) * 2))
+          world.jobs.parallel_for(count, chunk_size: chunk_size) do |range, _|
+            range.each do |index|
+              update_level_entity(stores, global, global_3d, level.unsafe_fetch(index), baseline, stamp)
+            end
+          end
+        else
+          level.each do |entity|
+            update_level_entity(stores, global, global_3d, entity, baseline, stamp)
+          end
+        end
+      end
+    end
+
+    private def self.update_level_entity(
+      stores : Stores,
+      global : World::ComponentStore(Components::GlobalTransform),
+      global_3d : World::ComponentStore(Components::GlobalTransform3D)?,
+      entity : Entity,
+      baseline : UInt64,
+      stamp : UInt64,
+    ) : Nil
+      return if entity.dead?
+      slot = entity.handle.slot
+      offset = global.index(slot)
+      return if offset < 0
+
+      parent = entity.parent
+      parent_2d = IDENTITY
+      parent_dirty_2d = false
+      if parent
+        p_offset = global.index(parent.handle.slot)
+        if p_offset >= 0
+          parent_cached = global.value_at(p_offset)
+          parent_2d = parent_cached.matrix
+          parent_dirty_2d = parent_cached.stamp == stamp
+        end
+      end
+
+      mask, changed, changed_3d = stores.scan(slot, baseline)
+      planar = mask & 0x1f_u8
+      current = global.value_at(offset)
+      if parent_dirty_2d || changed || current.mask != planar
+        local = stores.local_2d(slot, planar)
+        value = local ? parent_2d * local : parent_2d
+        global.replace_at(offset, Components::GlobalTransform.new(value, current.parent_id, planar, stamp), stamp)
+        parent_dirty_2d = true
+      end
+
+      return unless global_3d
+      update_level_entity_3d(global_3d, entity, parent, slot, mask, parent_dirty_2d, changed_3d, stamp)
+    end
+
+    private def self.update_level_entity_3d(
+      global_3d : World::ComponentStore(Components::GlobalTransform3D),
+      entity : Entity,
+      parent : Entity?,
+      slot : Int32,
+      mask : UInt8,
+      parent_dirty_2d : Bool,
+      changed_3d : Bool,
+      stamp : UInt64,
+    ) : Nil
+      offset_3d = global_3d.index(slot)
+      return if offset_3d < 0
+      parent_3d = nil.as(Garnet::Math::Mat4?)
+      parent_dirty_3d = false
+      if parent
+        p3_offset = global_3d.index(parent.handle.slot)
+        if p3_offset >= 0
+          p3_cached = global_3d.value_at(p3_offset)
+          parent_3d = p3_cached.matrix
+          parent_dirty_3d = p3_cached.stamp == stamp
+        end
+      end
+      current_3d = global_3d.value_at(offset_3d)
+      if parent_dirty_3d || parent_dirty_2d || changed_3d || current_3d.mask != mask
+        base = parent_3d || parent.try { |node| Scene.compose_world_3d(node) } || IDENTITY
+        value_3d = base * Scene.local_frame_3d(entity)
+        global_3d.replace_at(offset_3d, Components::GlobalTransform3D.new(value_3d, current_3d.parent_id, mask, stamp), stamp)
+      end
     end
 
     # Recomputes the subtrees under entities whose local frame components
