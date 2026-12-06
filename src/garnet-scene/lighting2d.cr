@@ -43,6 +43,30 @@ class Garnet::Scene
     lighting
   end
 
+  # Extracts active 2D lights and occluders across *roots*, transformed by
+  # *view* (typically a 2D camera's world-to-viewport matrix). Returns `nil`
+  # when no root enables `Components::Lighting2D` and no `Components::Light2D`
+  # exists, so unlit 2D scenes pay zero post-pass overhead.
+  def extract_lighting_2d_all(roots : Enumerable(Entity), view : Garnet::Math::Mat4 = Garnet::Math::Mat4.identity) : G::Lighting2D?
+    settings = nil.as(S::Lighting2D?)
+    roots.each do |root|
+      if found = root[S::Lighting2D]?
+        settings = found
+        break
+      end
+    end
+    return if settings && !settings.enabled?
+    ambient = settings ? settings.ambient : Garnet::Color.new(0.15_f32, 0.15_f32, 0.2_f32, 1_f32)
+    lighting = G::Lighting2D.new(ambient: ambient)
+    roots.each do |root|
+      next if root.dead? || root[S::Lighting2D]?.try(&.enabled?) == false
+      parent = root.parent.try { |entity| view * world_transform(entity) } || view
+      extract_lighting_2d_node(root, parent, lighting)
+    end
+    return if settings.nil? && lighting.lights.empty?
+    lighting
+  end
+
   private def extract_lighting_2d_node(entity : Entity, parent : Garnet::Math::Mat4, lighting : G::Lighting2D) : Nil
     return if entity.dead? || entity[S::Visibility]?.try(&.visible?) == false || entity[Garnet::Disabled]?
     world = parent * (Scene.local_frame_2d(entity) || Garnet::Math::Mat4.identity)

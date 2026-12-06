@@ -73,11 +73,17 @@ class Garnet::Scene
 
       world.query(Components::WorldPos3D) do |entity, world_pos|
         local = origin.to_local(world_pos.position)
-        entity << Components::Transform3D.new(
-          position: local,
-          rotation: world_pos.rotation,
-          scale: world_pos.scale
-        )
+        existing = entity[Components::Transform3D]?
+        if shifted || existing.nil? ||
+           existing.position != local ||
+           existing.rotation != world_pos.rotation ||
+           existing.scale != world_pos.scale
+          entity << Components::Transform3D.new(
+            position: local,
+            rotation: world_pos.rotation,
+            scale: world_pos.scale
+          )
+        end
       end
 
       shifted

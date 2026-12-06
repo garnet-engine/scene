@@ -294,6 +294,33 @@ class Garnet::Scene
       result
     end
 
+    # Yields every item whose bounding box intersects the view-projection
+    # frustum *projection*. Lock-free and zero-allocation for concurrent readers.
+    def query_frustum(projection : Garnet::Math::Mat4, &) : Nil
+      return if @nodes.empty?
+      stack = StaticArray(Int32, 64).new(0)
+      sp = 1
+      while sp > 0
+        sp -= 1
+        node = @nodes.unsafe_fetch(stack[sp])
+        next unless Garnet::Math::Bounds3D.new(node.min, node.max).intersects_clip?(projection)
+        if node.leaf?
+          visit_leaf_frustum(node, projection) { |item| yield item }
+        elsif sp + 2 <= 64
+          stack[sp] = node.right
+          stack[sp + 1] = node.left
+          sp += 2
+        end
+      end
+    end
+
+    # Returns all items whose bounding box intersects *projection*.
+    def query_frustum(projection : Garnet::Math::Mat4) : Array(T)
+      result = [] of T
+      query_frustum(projection) { |item| result << item }
+      result
+    end
+
     # Casts a ray from *origin* along *direction* (normalized internally) up to
     # *max_distance* and returns the closest `RayHit(T)`, or `nil`.
     # Lock-free for concurrent readers.
@@ -399,10 +426,42 @@ class Garnet::Scene
     end
 
     private def partition_entries(start : Int32, finish : Int32, axis : Int32) : Int32
-      slice = @entries[start...finish]
-      slice.sort_by! { |entry| axis_centroid(entry, axis) }
-      slice.each_with_index { |entry, offset| @entries[start + offset] = entry }
-      start + (finish - start) // 2
+      mid = start + (finish - start) // 2
+      # Average centroid midpoint partition in place (zero per-node array copies),
+      # falling back to an equal split when centroids coincide.
+      sum = 0_f64
+      idx = start
+      while idx < finish
+        sum += axis_centroid(@entries.unsafe_fetch(idx), axis)
+        idx += 1
+      end
+      pivot = (sum / (finish - start)).to_f32
+      left = start
+      right = finish - 1
+      while left <= right
+        while left <= right && axis_centroid(@entries.unsafe_fetch(left), axis) < pivot
+          left += 1
+        end
+        while left <= right && axis_centroid(@entries.unsafe_fetch(right), axis) >= pivot
+          right -= 1
+        end
+        if left < right
+          @entries.swap(left, right)
+          left += 1
+          right -= 1
+        end
+      end
+      (left > start && left < finish) ? left : mid
+    end
+
+    private def visit_leaf_frustum(node : Node, projection : Garnet::Math::Mat4, &) : Nil
+      idx = node.left
+      finish = node.left + node.count
+      while idx < finish
+        entry = @entries.unsafe_fetch(idx)
+        yield entry.item if Garnet::Math::Bounds3D.new(entry.min, entry.max).intersects_clip?(projection)
+        idx += 1
+      end
     end
 
     private def axis_centroid(entry : Entry(T), axis : Int32) : Float32
