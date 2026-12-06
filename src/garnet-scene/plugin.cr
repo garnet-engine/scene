@@ -187,6 +187,11 @@ class Garnet::Scene
       view = @scene.camera_for(entity, camera, screen.width, screen.height) || return
       bounds = {view.viewport_x, view.viewport_y, view.width, view.height}
       drawing = @scene.extract_all(roots, view.view, bounds: bounds, cached: true)
+      if view.width > 0_f32 && view.height > 0_f32 && (lighting = @scene.extract_lighting_2d_all(roots, view.view))
+        pass = Graphics::Lighting2DPass.new(lighting, view.width, view.height)
+        chain = Graphics::EffectChain.new([pass] of Graphics::ImageEffect)
+        drawing = Graphics::Drawing.adopt([Graphics::EffectsOp.new(drawing, chain)] of Graphics::DrawingOp)
+      end
       full = covers?(bounds, screen)
       operations = [] of Graphics::DrawingOp
       if color = camera.clear_color

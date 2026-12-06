@@ -186,7 +186,7 @@ class Garnet::Scene
       threshold = parallel_threshold || state.parallel_threshold
 
       if baseline != 0 && world.structure_revision <= baseline
-        if world.jobs.parallel? && world.entity_count >= threshold && stores.global
+        if world.jobs.parallel? && world.entity_count >= threshold && (stores.global || stores.global_3d)
           ensure_levels(world, state)
           propagate_levels_parallel(world, stores, state.levels, baseline, stamp, threshold)
         else
@@ -195,6 +195,11 @@ class Garnet::Scene
             incremental(world, stores, baseline, stamp)
           end
         end
+      elsif baseline != 0 && world.jobs.parallel? && world.entity_count >= threshold && (stores.global || stores.global_3d)
+        ensure_levels(world, state)
+        ensure_level_slots(world, state.levels, stores)
+        stores = Stores.of(world)
+        propagate_levels_parallel(world, stores, state.levels, baseline, stamp, threshold)
       else
         world.boundary do
           world.roots.each do |root|
@@ -231,6 +236,33 @@ class Garnet::Scene
       state.levels_structure_revision = world.structure_revision
     end
 
+    # Ensures every live entity in *levels* has a pre-allocated global
+    # transform slot before parallel level propagation writes disjoint slots.
+    private def self.ensure_level_slots(world : World, levels : Array(Array(Entity)), stores : Stores) : Nil
+      world.boundary do
+        levels.each do |level|
+          level.each do |entity|
+            next if entity.dead?
+            slot = entity.handle.slot
+            if (global = stores.global) && global.index(slot) < 0
+              entity << Components::GlobalTransform.new(IDENTITY, UInt64::MAX, 0xff_u8, 0_u64)
+            end
+            if (global_3d = stores.global_3d) && global_3d.index(slot) < 0 && has_3d_frame?(stores, entity)
+              entity << Components::GlobalTransform3D.new(IDENTITY, UInt64::MAX, 0xff_u8, 0_u64)
+            end
+          end
+        end
+      end
+    end
+
+    private def self.has_3d_frame?(stores : Stores, entity : Entity) : Bool
+      slot = entity.handle.slot
+      return true if stores.transform_3d.try { |store| store.index(slot) >= 0 }
+      return true if stores.pose_3d.try { |store| store.index(slot) >= 0 }
+      parent = entity.parent
+      !!(parent && stores.global_3d.try { |store| store.index(parent.handle.slot) >= 0 })
+    end
+
     # Propagates transforms level-by-level in parallel across `world.jobs`.
     # Every entity at depth `d` reads only its parent's already-updated
     # `GlobalTransform` / `GlobalTransform3D` at depth `d - 1` and writes its
@@ -243,8 +275,9 @@ class Garnet::Scene
       stamp : UInt64,
       threshold : Int32,
     ) : Nil
-      global = stores.global || return
+      global = stores.global
       global_3d = stores.global_3d
+      return unless global || global_3d
       levels.each do |level|
         count = level.size
         next if count == 0
@@ -265,7 +298,7 @@ class Garnet::Scene
 
     private def self.update_level_entity(
       stores : Stores,
-      global : World::ComponentStore(Components::GlobalTransform),
+      global : World::ComponentStore(Components::GlobalTransform)?,
       global_3d : World::ComponentStore(Components::GlobalTransform3D)?,
       entity : Entity,
       baseline : UInt64,
@@ -273,39 +306,53 @@ class Garnet::Scene
     ) : Nil
       return if entity.dead?
       slot = entity.handle.slot
-      offset = global.index(slot)
-      return if offset < 0
-
       parent = entity.parent
-      parent_2d = IDENTITY
-      parent_dirty_2d = false
-      if parent
-        p_offset = global.index(parent.handle.slot)
-        if p_offset >= 0
-          parent_cached = global.value_at(p_offset)
-          parent_2d = parent_cached.matrix
-          parent_dirty_2d = parent_cached.stamp == stamp
-        end
-      end
-
+      parent_id = parent.try { |node| Garnet::Graphics.cache_key(node) } || 0_u64
       mask, changed, changed_3d = stores.scan(slot, baseline)
-      planar = mask & 0x1f_u8
+      parent_dirty_2d = global ? update_level_entity_2d(stores, global, parent, parent_id, slot, mask & 0x1f_u8, changed, stamp) : false
+      update_level_entity_3d(global_3d, entity, parent, parent_id, slot, mask, parent_dirty_2d, changed_3d, stamp) if global_3d
+    end
+
+    private def self.update_level_entity_2d(
+      stores : Stores,
+      global : World::ComponentStore(Components::GlobalTransform),
+      parent : Entity?,
+      parent_id : UInt64,
+      slot : Int32,
+      planar : UInt8,
+      changed : Bool,
+      stamp : UInt64,
+    ) : Bool
+      offset = global.index(slot)
+      return false if offset < 0
+      parent_2d, parent_dirty_2d = parent_cached_2d(global, parent, stamp)
       current = global.value_at(offset)
-      if parent_dirty_2d || changed || current.mask != planar
+      if parent_dirty_2d || changed || current.mask != planar || current.parent_id != parent_id
         local = stores.local_2d(slot, planar)
         value = local ? parent_2d * local : parent_2d
-        global.replace_at(offset, Components::GlobalTransform.new(value, current.parent_id, planar, stamp), stamp)
-        parent_dirty_2d = true
+        global.replace_at(offset, Components::GlobalTransform.new(value, parent_id, planar, stamp), stamp)
+        return true
       end
+      false
+    end
 
-      return unless global_3d
-      update_level_entity_3d(global_3d, entity, parent, slot, mask, parent_dirty_2d, changed_3d, stamp)
+    private def self.parent_cached_2d(
+      global : World::ComponentStore(Components::GlobalTransform),
+      parent : Entity?,
+      stamp : UInt64,
+    ) : Tuple(Garnet::Math::Mat4, Bool)
+      return {IDENTITY, false} unless parent
+      p_offset = global.index(parent.handle.slot)
+      return {IDENTITY, false} if p_offset < 0
+      cached = global.value_at(p_offset)
+      {cached.matrix, cached.stamp == stamp}
     end
 
     private def self.update_level_entity_3d(
       global_3d : World::ComponentStore(Components::GlobalTransform3D),
       entity : Entity,
       parent : Entity?,
+      parent_id : UInt64,
       slot : Int32,
       mask : UInt8,
       parent_dirty_2d : Bool,
@@ -325,10 +372,10 @@ class Garnet::Scene
         end
       end
       current_3d = global_3d.value_at(offset_3d)
-      if parent_dirty_3d || parent_dirty_2d || changed_3d || current_3d.mask != mask
+      if parent_dirty_3d || parent_dirty_2d || changed_3d || current_3d.mask != mask || current_3d.parent_id != parent_id
         base = parent_3d || parent.try { |node| Scene.compose_world_3d(node) } || IDENTITY
         value_3d = base * Scene.local_frame_3d(entity)
-        global_3d.replace_at(offset_3d, Components::GlobalTransform3D.new(value_3d, current_3d.parent_id, mask, stamp), stamp)
+        global_3d.replace_at(offset_3d, Components::GlobalTransform3D.new(value_3d, parent_id, mask, stamp), stamp)
       end
     end
 

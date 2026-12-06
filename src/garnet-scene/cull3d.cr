@@ -80,6 +80,55 @@ class Garnet::Scene
       end
     end
 
+    # Builds a world-space `Bvh3D(Int32)` indexing every pending draw's
+    # world AABB so repeated frustum tests (e.g. multi-camera or shadow
+    # cascades) can reject branches hierarchically.
+    def build_bvh : Bvh3D(Int32)
+      entries = Array(Bvh3D::Entry(Int32)).new(@draws.size)
+      @draws.each_with_index do |draw, index|
+        next unless @states.unsafe_fetch(index) == PENDING
+        bmin, bmax = world_aabb(draw)
+        entries << Bvh3D::Entry(Int32).new(index, bmin, bmax)
+      end
+      Bvh3D(Int32).new(entries)
+    end
+
+    # Culls every pending draw hierarchically against *bvh* using the active
+    # projection, preserving exact candidate-order visibility parity with `#cull`.
+    def cull_bvh(bvh : Bvh3D(Int32)) : Nil
+      states = @states.to_unsafe
+      @draws.size.times do |index|
+        states[index] = CULLED if states[index] == PENDING
+      end
+      bvh.query_frustum(@projection) do |index|
+        next unless 0 <= index < @draws.size && states[index] == CULLED
+        states[index] = VISIBLE if @draws.unsafe_fetch(index).intersects_clip?(@projection)
+      end
+    end
+
+    private def world_aabb(draw : Graphics::Draw3D) : {Garnet::Math::Vec3, Garnet::Math::Vec3}
+      b = draw.mesh.bounds
+      xs = {b.minimum.x, b.maximum.x}
+      ys = {b.minimum.y, b.maximum.y}
+      zs = {b.minimum.z, b.maximum.z}
+      min_x = min_y = min_z = Float32::INFINITY
+      max_x = max_y = max_z = -Float32::INFINITY
+      xs.each do |corner_x|
+        ys.each do |corner_y|
+          zs.each do |corner_z|
+            wx, wy, wz = draw.transform.transform(corner_x, corner_y, corner_z)
+            min_x = wx if wx < min_x
+            min_y = wy if wy < min_y
+            min_z = wz if wz < min_z
+            max_x = wx if wx > max_x
+            max_y = wy if wy > max_y
+            max_z = wz if wz > max_z
+          end
+        end
+      end
+      {Garnet::Math::Vec3.new(min_x, min_y, min_z), Garnet::Math::Vec3.new(max_x, max_y, max_z)}
+    end
+
     # Returns the visible draws in one exactly sized array: opaque draws in
     # candidate order, then blended draws back to front under *view* (ties
     # in candidate order). Yields each visible draw and its owner in
