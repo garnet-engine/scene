@@ -368,8 +368,11 @@ describe Garnet::Scene::Components::TileMap do
     world.adopt(Garnet::Scene.camera(at: {160, 160}))
     world.frame(0.016_f32)
     picture = world.resource(Garnet::Scene::RenderQueue).entries[0].drawing[0].as(PG::PictureOp)
-    picture.content.size.should be < 30 # 5x3 tiles visible (+ partial edges), not 10_000
-    picture.content.size.should be > 0
+    picture.content.size.should eq(1) # merged into a single batched chunk mesh
+    culled_quads = 0
+    picture.content.first.as(PG::PrimitiveOp).primitive.each_draw { |draw| culled_quads += draw.mesh.vertex_count // 4 }
+    culled_quads.should be < 30 # 5x3 tiles visible (+ partial edges), not 10_000
+    culled_quads.should be > 0
     first = picture.content
     world.resource(Garnet::Scene::RenderQueue).clear
     world.frame(0.016_f32)
@@ -377,7 +380,11 @@ describe Garnet::Scene::Components::TileMap do
 
     component = level[PS::TileMap]
     component.visible_range(Garnet::Math::Mat4.identity, {0_f32, 0_f32, 33_f32, 16_f32}).should eq({0, 3, 0, 1})
-    Garnet::Scene.new.extract(level)[0].as(PG::PictureOp).content.size.should eq(10_000)
+    full_picture = Garnet::Scene.new.extract(level)[0].as(PG::PictureOp).content
+    full_picture.size.should eq(1)
+    full_quads = 0
+    full_picture.first.as(PG::PrimitiveOp).primitive.each_draw { |draw| full_quads += draw.mesh.vertex_count // 4 }
+    full_quads.should eq(10_000)
   end
 end
 
