@@ -311,7 +311,7 @@ class Garnet::Scene
     def build(world : Garnet::World) : Nil
       world.on_add(Components::Flipbook3D) { |entity, fb| sync_flipbook(entity, fb) }
       world.schedule.add(:update, order: 20, name: "garnet.flipbook3d.advance") do |w, seconds|
-        updates = [] of Tuple(Garnet::Entity, Components::Flipbook3D)
+        updates = [] of Tuple(Garnet::Entity, Components::Flipbook3D, Bool)
         w.query(Components::Flipbook3D) do |entity, fb|
           next if entity.dead?
           next_fb = if fb.playing? && fb.fps > 0 && fb.columns > 1
@@ -329,11 +329,13 @@ class Garnet::Scene
                     else
                       fb
                     end
-          updates << {entity, next_fb} if next_fb != fb || !entity.has_component?(Components::Drawables3D)
+          needs_sync = !entity.has_component?(Components::Drawables3D) ||
+                       next_fb.frame != fb.frame || next_fb.row != fb.row
+          updates << {entity, next_fb, needs_sync} if next_fb != fb || needs_sync
         end
-        updates.each do |(entity, fb)|
+        updates.each do |(entity, fb, needs_sync)|
           entity << fb
-          sync_flipbook(entity, fb)
+          sync_flipbook(entity, fb) if needs_sync
         end
       end
     end

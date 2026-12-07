@@ -219,6 +219,18 @@ class Garnet::Scene
       return
     end
 
+    if !effects && !mask && opacity == 1 && !blend && clip
+      result = context.collect { draw_self_and_children(entity, world, context, global, nil) }
+      primitive = clip.primitive
+      if primitive.is_a?(G::RectangleClip)
+        context << G::RectangleClipOp.new(result, primitive, world)
+      else
+        coverage = G::Drawing.adopt([G::PrimitiveOp.new(G::CoveragePrimitive.new(primitive), world).as(G::DrawingOp)])
+        context << G::LayerOp.new(result, 1_f32, coverage)
+      end
+      return
+    end
+
     result = context.collect { draw_self_and_children(entity, world, context, global, mask) }
     if effects
       result = G::Drawing.adopt([G::EffectsOp.new(result, effects.chain).as(G::DrawingOp)])

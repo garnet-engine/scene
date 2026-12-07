@@ -335,14 +335,7 @@ class Garnet::Scene
             tpos.y + follow.look_offset.y,
             tpos.z + follow.look_offset.z,
           )
-          matrix = if pitch = follow.pitch
-                     Garnet::Math::Mat4.identity
-                       .translate(pos.x, pos.y, pos.z)
-                       .rotate_y(follow.yaw)
-                       .rotate_x(pitch)
-                   else
-                     look_at_matrix(pos, look)
-                   end
+          matrix = CameraFollow3DPlugin.orient_matrix(pos, look, follow)
           updates << {entity, Components::Transform3D.new(matrix)}
         end
 
@@ -352,6 +345,52 @@ class Garnet::Scene
 
     def close(world : Garnet::World) : Nil
       @initialized.clear
+    end
+
+    # Computes the settled `Transform3D` for a `CameraFollow3D` camera tracking
+    # its explicit target or the first `CharacterController3D` in *root* (used
+    # by the editor's Scene View camera preview without mutating the document).
+    def self.resolve_transform(scene : Garnet::Scene, camera : Garnet::Entity, root : Garnet::Entity) : Components::Transform3D?
+      follow = camera[Components::CameraFollow3D]? || return
+      target = follow.target
+      target = nil if target && target.dead?
+      target ||= find_default_target_in(root)
+      return unless target
+      tpos = scene.world_position_3d(target)
+      pos = Garnet::Math::Vec3.new(
+        tpos.x + follow.offset.x,
+        tpos.y + follow.offset.y,
+        tpos.z + follow.offset.z,
+      )
+      look = Garnet::Math::Vec3.new(
+        tpos.x + follow.look_offset.x,
+        tpos.y + follow.look_offset.y,
+        tpos.z + follow.look_offset.z,
+      )
+      Components::Transform3D.new(orient_matrix(pos, look, follow))
+    end
+
+    def self.orient_matrix(pos : Garnet::Math::Vec3, look : Garnet::Math::Vec3,
+                           follow : Components::CameraFollow3D) : Garnet::Math::Mat4
+      if pitch = follow.pitch
+        Garnet::Math::Mat4.identity
+          .translate(pos.x, pos.y, pos.z)
+          .rotate_y(follow.yaw)
+          .rotate_x(pitch)
+      else
+        look_at_matrix(pos, look)
+      end
+    end
+
+    private def self.find_default_target_in(entity : Garnet::Entity) : Garnet::Entity?
+      return nil if entity.dead?
+      return entity if entity[Components::CharacterController3D]? && entity[Components::Transform3D]?
+      entity.children.each do |child|
+        if found = find_default_target_in(child)
+          return found
+        end
+      end
+      nil
     end
 
     private def find_default_target(world : Garnet::World) : Garnet::Entity?
@@ -364,7 +403,7 @@ class Garnet::Scene
       found
     end
 
-    private def look_at_matrix(eye : Garnet::Math::Vec3, target : Garnet::Math::Vec3) : Garnet::Math::Mat4
+    def self.look_at_matrix(eye : Garnet::Math::Vec3, target : Garnet::Math::Vec3) : Garnet::Math::Mat4
       forward = V.new(target.x - eye.x, target.y - eye.y, target.z - eye.z).normalized? || V.new(0_f32, 0_f32, -1_f32)
       z_axis = V.new(-forward.x, -forward.y, -forward.z)
       up = V.new(0_f32, 1_f32, 0_f32)

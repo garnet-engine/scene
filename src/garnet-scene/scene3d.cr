@@ -445,7 +445,6 @@ class Garnet::Scene
 
   private def post_effects(post : S::PostProcess3D, camera : Entity, frame : G::Frame3D) : Array(G::ImageEffect)
     effects = [] of G::ImageEffect
-    post.bloom.try { |effect| effects << effect }
     if dof = post.depth_of_field
       cam = camera[S::Camera3D]
       effects << G::DepthOfField3D.new(frame,
@@ -454,9 +453,10 @@ class Garnet::Scene
         near_radius: dof.near_radius, far_radius: dof.far_radius,
         orthographic: cam.orthographic?)
     end
+    post.bloom.try { |effect| effects << effect }
     post.tone_map.try { |effect| effects << effect }
-    post.vignette.try { |effect| effects << effect }
     post.color_lut.try { |effect| effects << effect }
+    post.vignette.try { |effect| effects << effect }
     post.antialias.try { |effect| effects << effect }
     effects
   end
