@@ -92,6 +92,15 @@ class Garnet::Scene
     getter projection : Garnet::Math::Mat4
     # Camera world matrix (for billboards and sorting).
     getter camera : Garnet::Math::Mat4
+    # Main camera world matrix used for LOD screen-space sizing (matches `#camera`
+    # in the main pass; preserves player camera sizing during shadow passes).
+    getter lod_camera : Garnet::Math::Mat4
+    # Main camera view-projection matrix used for LOD screen-space sizing.
+    getter lod_projection : Garnet::Math::Mat4
+    # True when extracting shadow casters rather than the primary camera view.
+    getter? shadow_pass : Bool
+    # Optional scene-root `LODSettings3D` quality / distant-crushing policy.
+    getter lod_settings : Components::LODSettings3D?
     # Reports whether the entity carries `Highlight3D`.
     getter? highlighted : Bool = false
     # Reports whether an ancestor (or the entity) already captured this
@@ -100,7 +109,13 @@ class Garnet::Scene
     @entity : Entity? = nil
 
     # :nodoc:
-    def initialize(@scene : Scene, @active : Set(Tuple(UInt64, Bool)), @projection, @camera, @culler : Culler3D)
+    def initialize(@scene : Scene, @active : Set(Tuple(UInt64, Bool)), @projection, @camera, @culler : Culler3D, *,
+                   @shadow_pass : Bool = false,
+                   lod_camera : Garnet::Math::Mat4? = nil,
+                   lod_projection : Garnet::Math::Mat4? = nil,
+                   @lod_settings : Components::LODSettings3D? = nil)
+      @lod_camera = lod_camera || @camera
+      @lod_projection = lod_projection || @projection
     end
 
     # Extracts *entity*'s 2D contents in its local frame (for planes in 3D).
@@ -108,9 +123,15 @@ class Garnet::Scene
       @scene.local_contents(entity, @active)
     end
 
-    # Selects a LOD tier for *entity* using per-scene hysteresis state.
+    # Selects a LOD tier for *entity* using per-scene hysteresis state and any
+    # root-level `LODSettings3D` / shadow-pass bias.
     def select_lod(entity : Entity, group : Components::LODGroup3D, screen_fraction : Float32) : Int32?
-      @scene.select_lod(entity, group, screen_fraction)
+      @scene.select_lod(entity, group, screen_fraction, @lod_settings, shadow_pass: @shadow_pass)
+    end
+
+    # Selects a LOD tier for a multi-draw `Drawables3D` entity.
+    def select_drawables_lod(entity : Entity, model : Components::Drawables3D, screen_fraction : Float32) : Int32?
+      @scene.select_drawables_lod(entity, model, screen_fraction, @lod_settings, shadow_pass: @shadow_pass)
     end
 
     # :nodoc:
@@ -419,7 +440,7 @@ class Garnet::Scene
       nil
     }))
     insert(list, TypedDrawable3D(Components::LODGroup3D).new(50, ->(entity : Entity, group : Components::LODGroup3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
-      fraction = Scene.projected_screen_fraction(group.levels.first.mesh.bounds, transform, output.camera, output.projection)
+      fraction = Scene.projected_screen_fraction(group.levels.first.mesh.bounds, transform, output.lod_camera, output.lod_projection)
       if idx = output.select_lod(entity, group, fraction)
         level = group.levels[idx]
         material = entity_material(entity, idx, level.material)
@@ -428,12 +449,24 @@ class Garnet::Scene
       nil
     }))
     insert(list, TypedDrawable3D(Components::Drawables3D).new(100, ->(entity : Entity, model : Components::Drawables3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
-      index = 0
-      model.each do |draw|
-        material = entity_material(entity, index, draw.material)
-        index += 1
-        output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: material, surface: draw.surface,
-          skin: draw.skin, highlighted: output.highlighted? || draw.highlighted?)
+      if (levels = model.lod_levels) && (bounds = model.lod_bounds) && levels.size > 1
+        fraction = Scene.projected_screen_fraction(bounds, transform, output.lod_camera, output.lod_projection)
+        idx = output.select_drawables_lod(entity, model, fraction)
+        return nil unless idx
+        active_draws = levels[idx].draws
+        active_draws.each_with_index do |draw, index|
+          material = entity_material(entity, index, draw.material)
+          output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: material, surface: draw.surface,
+            skin: draw.skin, highlighted: output.highlighted? || draw.highlighted?, morph_weights: draw.morph_weights)
+        end
+      else
+        index = 0
+        model.each do |draw|
+          material = entity_material(entity, index, draw.material)
+          index += 1
+          output << Graphics::Draw3D.new(draw.mesh, transform * draw.transform, material: material, surface: draw.surface,
+            skin: draw.skin, highlighted: output.highlighted? || draw.highlighted?, morph_weights: draw.morph_weights)
+        end
       end
       nil
     }))
