@@ -171,15 +171,28 @@ class Garnet::Scene
       best || current_y || 0_f32
     end
 
-    # The solid colliders' footprints as a `CollisionSnapshot`, which
-    # answers `blocked?` without touching the World.
+    # The solid colliders' and walkable decks' footprints as a
+    # `CollisionSnapshot`, which answers `blocked?` without touching the World
+    # (used by foliage scattering so grass does not grow through floors/decks).
     def snapshot(world : Garnet::World) : CollisionSnapshot
-      CollisionSnapshot.new(obstacles(world).try(&.footprints(world)) || [] of Footprint3D)
+      prints = (obstacles(world).try(&.footprints(world)) || [] of Footprint3D).dup
+      world.query(Components::WalkSurface3D) do |entity, surf|
+        next if entity.dead? || surf.surface_y > 3.2_f32
+        mat = @scene.world_transform_3d(entity)
+        yaw = ::Math.atan2(mat[0, 2].to_f64, mat[2, 2].to_f64).to_f32
+        prints << Footprint3D.new(mat[0, 3], mat[2, 3], surf.width * 0.5_f32, surf.depth * 0.5_f32, yaw)
+      end
+      CollisionSnapshot.new(prints)
     end
 
-    # Changes whenever the solid colliders' footprints change.
+    # Changes whenever the solid colliders' or walkable decks' footprints change.
     def signature(world : Garnet::World) : UInt64
-      obstacles(world).try(&.signature(world)) || 0_u64
+      sig = obstacles(world).try(&.signature(world)) || 0_u64
+      walk_count = 0_u64
+      world.query(Components::WalkSurface3D) do |entity, surf|
+        walk_count &+= 1 unless entity.dead? || surf.surface_y > 3.2_f32
+      end
+      sig ^ (walk_count &* 0x9e3779b97f4a7c15_u64)
     end
   end
 
