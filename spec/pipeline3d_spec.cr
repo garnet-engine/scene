@@ -82,7 +82,7 @@ describe "Phase 1 3D pipeline, materials, and post-processing" do
     world.try &.close
   end
 
-  it "submits PostProcess3D (Bloom, DoF, ToneMap, Vignette, ColorLUT, Antialias) via Scene::Plugin" do
+  it "submits PostProcess3D (DoF, Bloom, ToneMap, ColorLUT, Vignette, Antialias) via Scene::Plugin" do
     world = Garnet::World.new
     world.add_plugin(Garnet::Scene::Plugin.new)
     world.resource(Garnet::Scene::Screen).resize(640_f32, 360_f32)
@@ -115,11 +115,11 @@ describe "Phase 1 3D pipeline, materials, and post-processing" do
     effects_op = drawing.find(&.is_a?(Garnet::Graphics::EffectsOp)).as(Garnet::Graphics::EffectsOp)
     chain = effects_op.chain.effects
     chain.map(&.class).should eq([
-      Garnet::Graphics::Bloom,
       Garnet::Graphics::DepthOfField3D,
+      Garnet::Graphics::Bloom,
       Garnet::Graphics::ToneMap,
-      Garnet::Graphics::Vignette,
       Garnet::Graphics::ColorLUT,
+      Garnet::Graphics::Vignette,
       Garnet::Graphics::Antialias,
     ])
     chain[2].as(Garnet::Graphics::ToneMap).mode.should eq(Garnet::Graphics::ToneMap::Mode::ACES)

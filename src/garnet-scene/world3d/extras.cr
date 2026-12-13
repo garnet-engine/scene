@@ -70,6 +70,7 @@ class Garnet::Scene
     @lod_loader : LODLoader?
     @loaded = {} of UInt64 => Components::Model3D
     @cache = {} of String => Array(Components::LODDrawablesLevel3D)
+    @resident = Set(String).new
     @loading = {} of String => Garnet::Jobs::Future(Array(Components::LODDrawablesLevel3D)?)
     @missing = Set(String).new
     @stylized : Bool
@@ -92,16 +93,24 @@ class Garnet::Scene
       world.on_add(Components::Model3D) { |entity, model| sync_model(entity, model) }
       world.on_remove(Components::Model3D) { |entity, _| @loaded.delete(entity.id) }
       world.schedule.add(:prepare_render, order: -48, name: "garnet.model3d.sync") do |w, _|
+        @resident.clear
         w.query(Components::Model3D) do |entity, model|
           next if entity.dead?
+          @resident << model.asset
           if @loaded[entity.id]? != model || !entity.has_component?(Components::Drawables3D)
             sync_model(entity, model)
           end
         end
+        # Use the final set of users for this frame. An asset can move
+        # between cells or change on an existing entity in either order.
+        @cache.reject! { |asset, _| !@resident.includes?(asset) }
+        @loading.reject! { |asset, _| !@resident.includes?(asset) }
+        @missing.reject! { |asset| !@resident.includes?(asset) }
       end
     end
 
     def close(world : Garnet::World) : Nil
+      @resident.clear
       @loaded.clear
       @cache.clear
       @loading.clear
@@ -145,7 +154,7 @@ class Garnet::Scene
           return prepare_precooked_levels(raw_levels, stylized, auto_lod, lod_config)
         end
       end
-      loaded = loader.try(&.call(asset)) || return nil
+      loaded = loader.try(&.call(asset)) || return
       finalize_single_tier(loaded, stylized, auto_lod, lod_config)
     end
 

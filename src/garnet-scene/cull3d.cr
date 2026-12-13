@@ -38,6 +38,18 @@ class Garnet::Scene
     # Depth sort keys of visible blended draws: {view z, candidate index}.
     @blended = [] of Tuple(Float32, Int32)
     @projection = Garnet::Math::Mat4.identity
+    setter cascade_views : Array(Garnet::Math::Mat4)?
+
+    # A distant slice can exclude nearby casters on narrow lenses.
+    # Keep the union in a single traversal, in original submission order.
+    def in_view?(& : Garnet::Math::Mat4 -> Bool) : Bool
+      if views = @cascade_views
+        views.any? { |view| yield view }
+      else
+        yield @projection
+      end
+    end
+
     # Built once, so a parallel pass allocates only the job batch.
     @job : Proc(Range(Int32, Int32), Int32, Nil)
 
@@ -55,6 +67,7 @@ class Garnet::Scene
 
     # Drops references to the previous pass and keeps the capacity.
     def clear : Nil
+      @cascade_views = nil
       @draws.clear
       @owners.clear
       @states.clear
@@ -171,7 +184,8 @@ class Garnet::Scene
       states = @states.to_unsafe
       range.each do |index|
         next unless states[index] == PENDING
-        states[index] = @draws.unsafe_fetch(index).intersects_clip?(@projection) ? VISIBLE : CULLED
+        draw = @draws.unsafe_fetch(index)
+        states[index] = in_view? { |view| draw.intersects_clip?(view) } ? VISIBLE : CULLED
       end
     end
   end

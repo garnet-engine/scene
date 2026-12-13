@@ -26,7 +26,7 @@ class Garnet::Scene
         new(false, fov_y.to_f32, near.to_f32, far.to_f32)
       end
 
-      def projection(aspect : Float32) : Garnet::Math::Mat4
+      def projection(aspect : Float32, *, far : Float32 = @far) : Garnet::Math::Mat4
         if orthographic?
           Garnet::Math::Mat4.orthographic(vertical * aspect, vertical, near, far)
         else
@@ -429,8 +429,8 @@ class Garnet::Scene
     end
 
     # Per-camera lens and film post-processing stack attached to a `Camera3D`
-    # entity (skybox override, HDR bloom, depth-driven bokeh DoF, tone
-    # mapping, vignette, 3D ColorLUT grading, FXAA). Only views rendered through
+    # entity (skybox override, depth-driven bokeh DoF, HDR bloom, tone
+    # mapping, 3D ColorLUT grading, vignette, FXAA). Only views rendered through
     # that camera receive these passes, keeping editor viewports and secondary
     # render-to-texture cameras isolated.
     struct PostProcess3D < Garnet::Component
@@ -555,8 +555,8 @@ class Garnet::Scene
   end
 
   # Extracts a 3D scene and records it onto *canvas* inside *rect*, applying
-  # any per-camera `PostProcess3D` stack (skybox, HDR bloom, depth-of-field,
-  # tone map, vignette, ColorLUT, FXAA) attached to *camera*. Returns the
+  # any per-camera `PostProcess3D` stack (skybox, depth-of-field, HDR bloom,
+  # tone map, ColorLUT, vignette, FXAA) attached to *camera*. Returns the
   # extracted `Frame3D`.
   #
   # A *debug_view* other than `Graphics::DebugView3D::Lit` sets the frame's
@@ -714,7 +714,7 @@ class Garnet::Scene
                project_point_shadow(root, parent, settings, active, camera_world, projection, lod_settings)
              elsif settings = root[S::CascadedShadow3D]?
                project_cascaded_shadow(root, parent, settings, active_env, projection, camera_world,
-                 settings_near: camera[S::Camera3D].near, settings_far: camera[S::Camera3D].far,
+                 lens: camera[S::Camera3D], aspect: target.width.to_f32 / target.height, view: view,
                  active: active, lod_settings: lod_settings)
              end
     bound = root[S::Shadows3D]?.try do |settings|
@@ -831,19 +831,22 @@ class Garnet::Scene
 
   private def project_cascaded_shadow(root, parent, settings : S::CascadedShadow3D, environment : G::Environment3D,
                                       camera_vp : Garnet::Math::Mat4, camera_world : Garnet::Math::Mat4, *,
-                                      settings_near : Float32, settings_far : Float32, active : Dependencies,
+                                      lens : S::Camera3D, aspect : Float32, view : Garnet::Math::Mat4, active : Dependencies,
                                       lod_settings : S::LODSettings3D? = nil) : G::Shadow3D
     direction = settings.towards_light ||
                 environment.lights.find { |l| l.range == 0_f32 }.try(&.vector) ||
                 Garnet::Math::Vec3.new(0.45_f32, 0.85_f32, 0.40_f32)
-    far_bound = {settings_far, {settings.max_distance, settings_near + 1_f32}.max}.min
-    # First compute cascade matrices to obtain the widest cascade frustum for caster culling.
-    probe = G::Shadow3D.cascaded(direction, camera_vp, settings.resolution, [] of G::Draw3D,
-      near: settings_near, far: far_bound, cascades: settings.cascades, lambda: settings.lambda,
+    # The slice builder unprojects the camera's far corners. Use a
+    # matching truncated lens or the final slice follows the entire
+    # horizon, regardless of the configured shadow draw distance.
+    far_bound = {lens.far, {settings.max_distance, lens.near + 1_f32}.max}.min
+    fitted = far_bound < lens.far ? lens.projection(aspect, far: far_bound) * view : camera_vp
+    probe = G::Shadow3D.cascaded(direction, fitted, settings.resolution, [] of G::Draw3D,
+      near: lens.near, far: far_bound, cascades: settings.cascades, lambda: settings.lambda,
       bias: settings.bias, strength: settings.strength, filtered: settings.filtered?,
       blend: settings.blend, depth_padding: settings.depth_padding)
     casters = collect_casters(root, parent, probe.cascade_views.last, camera_world, active,
-      lod_camera: camera_world, lod_projection: camera_vp, lod_settings: lod_settings)
+      lod_camera: camera_world, lod_projection: camera_vp, lod_settings: lod_settings, cascades: probe.cascade_views)
     casters = group_draws_3d(casters) if root[S::GroupedDraws3D]?
     G::Shadow3D.cascaded(probe.cascade_views, probe.target, casters,
       splits: probe.cascade_splits, bias: settings.bias, strength: settings.strength,
@@ -891,8 +894,10 @@ class Garnet::Scene
   private def collect_casters(root, parent, projection, camera, active, *,
                               lod_camera : Garnet::Math::Mat4 = camera,
                               lod_projection : Garnet::Math::Mat4 = projection,
-                              lod_settings : S::LODSettings3D? = nil) : Array(G::Draw3D)
+                              lod_settings : S::LODSettings3D? = nil,
+                              cascades : Array(Garnet::Math::Mat4)? = nil) : Array(G::Draw3D)
     culler = acquire_culler(projection)
+    culler.cascade_views = cascades
     begin
       ctx = DrawContext3D.new(self, active, projection, camera, culler,
         shadow_pass: true, lod_camera: lod_camera, lod_projection: lod_projection, lod_settings: lod_settings)

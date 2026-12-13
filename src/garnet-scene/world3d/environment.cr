@@ -1,4 +1,5 @@
 require "../scene"
+require "./terrain_mesh"
 
 class Garnet::Scene
   module Components
@@ -13,6 +14,8 @@ class Garnet::Scene
       getter height_offset : Float32
       getter columns : Int32
       getter rows : Int32
+      # Render one quad every mesh_step samples in the interior.
+      getter mesh_step : Int32
       getter heights : Array(Float32)
       getter heightmap_asset : String?
       getter atlas_texture : G::Texture?
@@ -33,7 +36,9 @@ class Garnet::Scene
                      @atlas_asset = nil, @splat_asset = nil,
                      @tile_scale = 0.22_f32, @cliff_slope = 0.28_f32, @water_y = nil,
                      @tint = Garnet::Color::WHITE,
-                     @normal_atlas_texture = nil, @normal_atlas_asset = nil, @normal_scale = 0.85_f32)
+                     @normal_atlas_texture = nil, @normal_atlas_asset = nil, @normal_scale = 0.85_f32,
+                     @mesh_step = 1)
+        raise ArgumentError.new("mesh_step must be positive") unless @mesh_step > 0
         raise ArgumentError.new("Terrain3D requires positive width and depth") unless @width > 0 && @depth > 0
         raise ArgumentError.new("Terrain3D requires at least 2x2 samples") unless @columns >= 2 && @rows >= 2
       end
@@ -79,45 +84,7 @@ class Garnet::Scene
 
       # Builds an indexed triangle mesh for this heightfield.
       def build_mesh : G::Mesh3D
-        vertex_count = columns * rows
-        positions = Array(Float32).new(vertex_count * 3)
-        normals = Array(Float32).new(vertex_count * 3)
-        uvs = Array(Float32).new(vertex_count * 2)
-        indices = Array(UInt32).new((columns - 1) * (rows - 1) * 6)
-
-        half_w = width * 0.5_f32
-        half_d = depth * 0.5_f32
-        rows.times do |z|
-          v = z.to_f32 / (rows - 1).to_f32
-          lz = -half_d + v * depth
-          columns.times do |x|
-            u = x.to_f32 / (columns - 1).to_f32
-            lx = -half_w + u * width
-            ly = sample_local_height(lx, lz)
-            n = sample_local_normal(lx, lz)
-            positions << lx << ly << lz
-            normals << n.x << n.y << n.z
-            uvs << u << v
-          end
-        end
-
-        (rows - 1).times do |z|
-          (columns - 1).times do |x|
-            i0 = (z * columns + x).to_u32
-            i1 = i0 + 1_u32
-            i2 = i0 + columns.to_u32
-            i3 = i2 + 1_u32
-            indices << i0 << i2 << i1
-            indices << i1 << i2 << i3
-          end
-        end
-
-        G::Mesh3D.new(
-          G::Stream(Float32).new(positions),
-          G::Stream(UInt32).new(indices),
-          uvs: G::Stream(Float32).new(uvs),
-          normals: G::Stream(Float32).new(normals),
-        )
+        TerrainMesh.new(self).build
       end
 
       private def sample_grid(x : Int32, z : Int32) : Float32
@@ -696,7 +663,9 @@ class Garnet::Scene
 
     private def attach(entity : Garnet::Entity, field : Components::FoliageField3D, scatter : Scatter) : Nil
       if scatter.positions.empty?
-        entity.delete(Components::Drawables3D)
+        # An underwater or rocky field finished successfully too. Without
+        # this marker the sync pass submits the same empty job every frame.
+        entity << Components::Drawables3D.new([] of G::Draw3D)
         return
       end
       mesh = G::Mesh3D.new(

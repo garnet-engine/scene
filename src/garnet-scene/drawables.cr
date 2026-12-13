@@ -158,7 +158,7 @@ class Garnet::Scene
 
     # Reports whether a unit-bounds mesh under *transform* may be visible.
     def visible?(bounds : Garnet::Math::Bounds3D, transform : Garnet::Math::Mat4) : Bool
-      bounds.intersects_clip?(@projection * transform)
+      @culler.in_view? { |view| bounds.intersects_clip?(view * transform) }
     end
   end
 
