@@ -473,6 +473,8 @@ class Garnet::Scene
     @texture_resolver : Proc(String, Garnet::Graphics::Texture?)?
     @base_point_intensities = {} of UInt64 => Float32
     @base_bloom_intensities = {} of UInt64 => Float32
+    @base_diffuse_probes = {} of UInt64 => G::DiffuseProbe3D
+    @base_specular_envs = {} of UInt64 => G::SpecularEnvironment3D
 
     def initialize(@texture_resolver : Proc(String, Garnet::Graphics::Texture?)? = nil,
                    @controller : AtmosphereController = AtmosphereController.new)
@@ -482,6 +484,10 @@ class Garnet::Scene
       ctrl = world.resource(AtmosphereController) { @controller }
       world.on_remove(Components::Light3D) { |entity, _| @base_point_intensities.delete(entity.id) }
       world.on_remove(Components::PostProcess3D) { |entity, _| @base_bloom_intensities.delete(entity.id) }
+      world.on_remove(Components::Environment3D) do |entity, _|
+        @base_diffuse_probes.delete(entity.id)
+        @base_specular_envs.delete(entity.id)
+      end
       world.on_add(Components::AtmospherePresets3D) do |_, presets|
         if !presets.active.empty?
           ctrl.set_mood(world, presets.active, instant: true)
@@ -499,6 +505,8 @@ class Garnet::Scene
     def close(world : Garnet::World) : Nil
       @base_point_intensities.clear
       @base_bloom_intensities.clear
+      @base_diffuse_probes.clear
+      @base_specular_envs.clear
       world.remove_resource(AtmosphereController) if world.resource?(AtmosphereController).same?(@controller)
     end
 
@@ -529,8 +537,18 @@ class Garnet::Scene
         ground_fog = env.ground_fog.try do |gf|
           G::Fog3D.new(preset.fog_color, preset.fog_density * 0.78_f32, gf.height, gf.falloff)
         end
+        ibl_scale = dusk ? 0.35_f32 : (golden ? 0.85_f32 : 1.0_f32)
+        probe = if current = env.diffuse_probe
+                  base_probe = @base_diffuse_probes[entity.id] ||= current
+                  base_probe.tinted(preset.skybox_tint, ibl_scale)
+                end
+        spec_env = if current = env.specular_environment
+                     base_spec = @base_specular_envs[entity.id] ||= current
+                     G::SpecularEnvironment3D.new(base_spec.texture, base_spec.intensity * ibl_scale)
+                   end
         entity << Components::Environment3D.new(
           G::Environment3D.new(preset.ambient_color, env.lights, fog, ground_fog,
+            diffuse_probe: probe, specular_environment: spec_env,
             time: env.time, wind_direction: env.wind_direction, wind_strength: env.wind_strength,
             interactor: env.interactor, interactor_radius: env.interactor_radius)
         )

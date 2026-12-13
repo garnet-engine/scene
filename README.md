@@ -238,8 +238,8 @@ picking, and `scene.view_projection_3d(camera)` the matrix both use. They
 read the camera's World `Screen` resource unless a `Screen` is passed.
 
 To draw a 3D root yourself, `scene.draw_3d(canvas, root, camera, target, rect)`
-records it with the camera's `PostProcess3D` stack (skybox, bloom,
-depth-of-field, tone map, vignette, ColorLUT, FXAA). Pass
+records it with the camera's `PostProcess3D` stack (skybox, depth-of-field,
+bloom, tone map, ColorLUT, vignette, FXAA). Pass
 `debug_view: Graphics::DebugView3D::Normals` (or `Wireframe`, `Albedo`,
 `Depth`, `Overdraw`, `ShadowCascades`) to show a debug view instead: the
 frame carries the view and the post stack is skipped, so the raw debug image
@@ -247,6 +247,11 @@ renders straight into *target*.
 
 To show a 3D view inside UI geometry instead (where UI panels must draw
 behind and in front of it), keep using a `View3D` node in the UI tree.
+
+`CascadedShadow3D.max_distance` limits the fitted shadow frusta independently
+of the main camera's far plane. The shadow pass keeps objects intersecting
+any slice, including close casters outside a narrow camera's last slice.
+Projected model size still uses the viewing camera.
 
 ### Sprites, sheets and animation
 
@@ -464,11 +469,18 @@ The world-building plugins do their heavy work on the World's `Jobs` pool,
 so a scene adopted mid-game (see `SceneData::SceneManager#load_async`)
 doesn't stall a frame:
 
-- `Model3DLoaderPlugin` loads each model asset once, on a worker. Entities
-  get their `Drawables3D` on the frame the load finishes.
+- `Model3DLoaderPlugin` shares one worker load per model across all live
+  users. Entities get their `Drawables3D` on the frame the load finishes.
+  A frame with no remaining references releases the cached mesh and its
+  LODs, including pending and missing entries. Revisiting reloads the model.
 - `Terrain3DPlugin` builds terrain meshes and decodes or synthesizes
   splatmaps on a worker (`Terrain3DPlugin.prepare`). Heights come from the
-  `Terrain3D` component, so `TerrainSampler` answers at once.
+  `Terrain3D` component, so `TerrainSampler` answers at once. For streamed
+  tiles use `entity << terrain.copy_with(mesh_step: 4)` to render every
+  fourth sample in the interior. The default step is one. Sampling,
+  collisions and splat coordinates keep their original resolution. Adjacent
+  tiles sharing the same edge samples match even at different steps. The
+  previous mesh remains visible while its replacement builds.
   `TerrainSampler#settling?` is true while meshes are being prepared.
 - `Foliage3DPlugin` scatters each field on a worker
   (`Foliage3DPlugin.scatter`) once the terrains have settled.
@@ -549,7 +561,7 @@ entity << Components::Lightmapped3D.new(bake.lightmap(0))
 
 ## LOD, Occlusion, Floating Origin & 2D Lighting
 
-- **3D LOD & distance culling (`lod3d.cr`)**: `Components::LODGroup3D` selects discrete detail tiers (`Components::LODLevel3D`) by projected screen-height fraction with per-entity hysteresis and optional cull cutoff. `Components::VisibilityRange3D` skips extraction outside `[min_distance, max_distance]`.
+- **3D LOD & distant-object crushing (`lod3d.cr`)**: `Components::LODGroup3D` (including `LODGroup3D.auto`) and multi-draw `Components::Drawables3D.with_lods` / `Drawables3D.auto_lod` select discrete QEM detail tiers by projected screen-height fraction with per-entity hysteresis, distant mipmap LOD bias, small-object screen-size culling (`cull_fraction`), and coarse shadow-caster LODs (`shadow_lod_bias`, `shadow_cull_fraction`). Attach `Components::LODSettings3D` (`.ultra`, `.high`, `.medium`, `.low`) to a 3D root for global quality scaling. `Model3DLoaderPlugin` uses pre-cooked `LODLoader` tiers when available and automatically builds QEM LOD chains on the background `Jobs` pool for high-poly models. `Components::VisibilityRange3D` skips extraction outside `[min_distance, max_distance]`.
 - **Hi-Z Occlusion Culling (`lod3d.cr`)**: Attach `Components::OcclusionCulling3D` to a 3D root and `Components::Occluder3D` to large occluders to rasterize a conservative Hi-Z depth pyramid (`Graphics::OcclusionCuller3D`) and reject hidden draws.
 - **SSR, TAA & Upscaling (`lod3d.cr`)**: Attach `Components::SSR3D`, `Components::TAA3D`, or `Components::Upscaler3D` to a 3D root to forward settings directly onto the extracted `Graphics::Frame3D`.
 - **Large-World Floating Origin (`floating_origin.cr`)**: Install `Scene::FloatingOriginPlugin`, tag the focal entity with `Components::OriginAnchor3D`, and store 64-bit world coordinates in `Components::WorldPos3D` so `Transform3D` stays camera-relative in `Float32` precision with automatic `OriginShifted3D` events.

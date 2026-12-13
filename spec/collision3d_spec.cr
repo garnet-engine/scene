@@ -177,6 +177,23 @@ describe "Garnet::Scene::CollisionWorld3D#move" do
     feet.x.should be_close(1.5_f32, 1e-5_f32)
     grounded.should be_false
   end
+
+  it "includes WalkSurface3D footprints in snapshot and updates signature so foliage avoids decks and floors" do
+    world = Garnet::World.new
+    collision = Garnet::Scene::CollisionWorld3D.new
+    sig_before = collision.signature(world)
+    collision.snapshot(world).blocked?(5_f32, 2_f32, 0.2_f32).should be_false
+
+    world.spawn(
+      CS::Transform3D.new(5_f32, 0_f32, 2_f32),
+      CS::WalkSurface3D.new(width: 6_f32, depth: 4_f32, surface_y: 0.2_f32),
+    )
+
+    collision.signature(world).should_not eq(sig_before)
+    snap = collision.snapshot(world)
+    snap.blocked?(5_f32, 2_f32, 0.2_f32).should be_true
+    snap.blocked?(15_f32, 2_f32, 0.2_f32).should be_false
+  end
 end
 
 describe Garnet::Scene::Components::CharacterController3D do

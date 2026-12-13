@@ -85,6 +85,19 @@ describe "3D world snapshots and background preparation" do
     open.positions.size.should be > first.positions.size
   end
 
+  it "keeps a completed empty field on bare rock until its settings change" do
+    world = meadow_world
+    field = WS::FoliageField3D.new(width: 10_f32, depth: 10_f32, min_y: 80_f32)
+    rock = world.spawn(WS::Transform3D.new, field)
+    frames_until(world) { !world.resource(Garnet::Scene::TerrainSampler).settling? && world.jobs.idle? }
+    world.frame(0.016_f32)
+    rock[WS::Drawables3D]?.try(&.size).should eq(0)
+    rock << field.copy_with(min_y: 0_f32)
+    frames_until(world) { rock[WS::Drawables3D].size > 0 }
+  ensure
+    world.try &.close
+  end
+
   it "attaches terrain and foliage meshes once their jobs finish" do
     world = meadow_world
     meadow = Garnet::Entity.new

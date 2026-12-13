@@ -1,5 +1,88 @@
 class Garnet::Scene
+  # Configuration for automatic runtime QEM LOD generation and distant-object
+  # crushing (`Drawables3D.auto_lod`, `LODGroup3D.auto`, `Model3DLoaderPlugin`).
+  record AutoLODConfig3D,
+    ratios : Array(Float32) = [1.0_f32, 0.5_f32, 0.22_f32, 0.08_f32],
+    screen_fractions : Array(Float32) = [0.35_f32, 0.14_f32, 0.05_f32, 0.0_f32],
+    min_triangles : Int32 = 256,
+    hysteresis : Float32 = 0.02_f32,
+    cull_fraction : Float32 = 0.008_f32,
+    shadow_lod_bias : Int32 = 1,
+    shadow_cull_fraction : Float32 = 0.02_f32,
+    distant_mip_bias : Float32 = 1.0_f32,
+    preserve_seams : Bool = true,
+    lock_boundaries : Bool = false do
+    def screen_fraction_for(index : Int32, count : Int32) : Float32
+      return 0_f32 if count <= 1 || index >= count - 1
+      if frac = @screen_fractions[index]?
+        frac
+      else
+        (0.35_f32 / (2.5_f32 ** index)).clamp(0.01_f32, 0.9_f32)
+      end
+    end
+  end
+
   module Components
+    # Single detail tier in a multi-draw LOD chain (`Drawables3D.with_lods`).
+    #
+    # *min_screen_fraction* is the minimum projected vertical screen height
+    # fraction (`0..1`) at which this tier stays active; below it the next
+    # coarser level is selected.
+    record LODDrawablesLevel3D,
+      draws : Array(G::Draw3D),
+      min_screen_fraction : Float32 = 0_f32,
+      error : Float32 = 0_f32
+
+    # Scene-root quality and distant-object crushing policy applied during 3D
+    # extraction to all `LODGroup3D` and LOD-enabled `Drawables3D` entities.
+    #
+    # * `lod_bias`: multiplier applied to projected screen fraction (`< 1.0`
+    #   switches to coarser LODs earlier; `> 1.0` preserves detail further).
+    # * `min_lod`: minimum active LOD tier index (e.g. `1` skips LOD0 on
+    #   constrained hardware).
+    # * `cull_fraction`: global minimum screen-height fraction floor below
+    #   which distant LOD objects are culled.
+    # * `shadow_lod_bias`: extra LOD tiers dropped during shadow-map passes.
+    # * `shadow_cull_fraction`: minimum screen-height fraction to cast shadows.
+    struct LODSettings3D < Garnet::Component
+      getter lod_bias : Float32
+      getter min_lod : Int32
+      getter cull_fraction : Float32
+      getter shadow_lod_bias : Int32
+      getter shadow_cull_fraction : Float32
+
+      def initialize(lod_bias : Number = 1.0_f32, *,
+                     @min_lod : Int32 = 0,
+                     cull_fraction : Number = 0.0_f32,
+                     @shadow_lod_bias : Int32 = 1,
+                     shadow_cull_fraction : Number = 0.0_f32)
+        @lod_bias = lod_bias.to_f32
+        @cull_fraction = cull_fraction.to_f32
+        @shadow_cull_fraction = shadow_cull_fraction.to_f32
+        raise ArgumentError.new("LODSettings3D lod_bias must be positive and finite") unless @lod_bias.finite? && @lod_bias > 0_f32
+        raise ArgumentError.new("LODSettings3D min_lod must be nonnegative") if @min_lod < 0
+        raise ArgumentError.new("LODSettings3D shadow_lod_bias must be nonnegative") if @shadow_lod_bias < 0
+        raise ArgumentError.new("LODSettings3D cull_fraction must be finite and nonnegative") unless @cull_fraction.finite? && @cull_fraction >= 0_f32
+        raise ArgumentError.new("LODSettings3D shadow_cull_fraction must be finite and nonnegative") unless @shadow_cull_fraction.finite? && @shadow_cull_fraction >= 0_f32
+      end
+
+      def self.ultra : self
+        new(1.35_f32, min_lod: 0, cull_fraction: 0.004_f32, shadow_lod_bias: 0, shadow_cull_fraction: 0.01_f32)
+      end
+
+      def self.high : self
+        new(1.0_f32, min_lod: 0, cull_fraction: 0.008_f32, shadow_lod_bias: 1, shadow_cull_fraction: 0.02_f32)
+      end
+
+      def self.medium : self
+        new(0.75_f32, min_lod: 0, cull_fraction: 0.014_f32, shadow_lod_bias: 2, shadow_cull_fraction: 0.035_f32)
+      end
+
+      def self.low : self
+        new(0.55_f32, min_lod: 1, cull_fraction: 0.022_f32, shadow_lod_bias: 2, shadow_cull_fraction: 0.05_f32)
+      end
+    end
+
     # Single detail tier in a `LODGroup3D`.
     #
     # *min_screen_fraction* is the minimum projected vertical screen height
@@ -16,47 +99,102 @@ class Garnet::Scene
       getter levels : Array(LODLevel3D)
       getter hysteresis : Float32
       getter cull_fraction : Float32
+      getter shadow_lod_bias : Int32
+      getter shadow_cull_fraction : Float32
 
       def initialize(levels : Enumerable(LODLevel3D), *,
                      hysteresis : Number = 0.02_f32,
-                     cull_fraction : Number = 0_f32)
+                     cull_fraction : Number = 0_f32,
+                     @shadow_lod_bias : Int32 = 1,
+                     shadow_cull_fraction : Number = 0_f32)
         list = levels.to_a
         raise ArgumentError.new("LODGroup3D requires at least one level") if list.empty?
         h = hysteresis.to_f32
         c = cull_fraction.to_f32
+        sc = shadow_cull_fraction.to_f32
         raise ArgumentError.new("LODGroup3D hysteresis must be finite and nonnegative") unless h.finite? && h >= 0_f32
         raise ArgumentError.new("LODGroup3D cull_fraction must be finite and nonnegative") unless c.finite? && c >= 0_f32
+        raise ArgumentError.new("LODGroup3D shadow_cull_fraction must be finite and nonnegative") unless sc.finite? && sc >= 0_f32
+        raise ArgumentError.new("LODGroup3D shadow_lod_bias must be nonnegative") if @shadow_lod_bias < 0
         @levels = list.sort_by { |level| -level.min_screen_fraction }
         @hysteresis = h
         @cull_fraction = c
+        @shadow_cull_fraction = sc
+      end
+
+      # Builds a multi-tier `LODGroup3D` automatically from a high-detail *mesh*
+      # using UV-seam-safe QEM simplification.
+      def self.auto(mesh : G::Mesh3D, material : G::Material3D = G::Material3D.new,
+                    config : AutoLODConfig3D = AutoLODConfig3D.new) : self
+        tris = mesh.indices.size // 3
+        if tris < config.min_triangles || config.ratios.size <= 1
+          return new([LODLevel3D.new(mesh, material, 0_f32)],
+            hysteresis: config.hysteresis, cull_fraction: config.cull_fraction,
+            shadow_lod_bias: config.shadow_lod_bias, shadow_cull_fraction: config.shadow_cull_fraction)
+        end
+        chain = G::MeshSimplifier.build_lod_chain(
+          mesh, config.ratios,
+          preserve_seams: config.preserve_seams,
+          lock_boundaries: config.lock_boundaries,
+        )
+        levels = chain.map_with_index do |entry, idx|
+          tier_mat = (idx >= 2 && config.distant_mip_bias > 0_f32) ? Scene.bias_material_lod(material, config.distant_mip_bias * (idx - 1)) : material
+          LODLevel3D.new(entry.mesh, tier_mat, config.screen_fraction_for(idx, chain.size))
+        end
+        new(levels,
+          hysteresis: config.hysteresis,
+          cull_fraction: config.cull_fraction,
+          shadow_lod_bias: config.shadow_lod_bias,
+          shadow_cull_fraction: config.shadow_cull_fraction)
       end
 
       # Selects the active LOD level index for a projected vertical screen
       # height fraction (`0..1`), or `nil` when culled below `#cull_fraction`.
       # Passing *previous* applies `#hysteresis` around transition thresholds.
-      def select_level(screen_fraction : Float32, previous : Int32? = nil) : Int32?
-        if @cull_fraction > 0_f32
-          cull_band = {@hysteresis, @cull_fraction * 0.5_f32}.min
-          cutoff = previous ? @cull_fraction - cull_band : @cull_fraction
-          return if screen_fraction < cutoff
-        end
+      def select_level(screen_fraction : Float32, previous : Int32? = nil, *,
+                       settings : LODSettings3D? = nil, shadow_pass : Bool = false) : Int32?
+        bias = settings ? settings.lod_bias : 1.0_f32
+        effective = (screen_fraction * bias).clamp(0_f32, 1_f32)
+        return if culled?(effective, previous, settings, shadow_pass)
 
-        chosen = @levels.size - 1
+        chosen = match_threshold(effective, shadow_pass ? nil : previous)
+        apply_lod_bounds(chosen, settings, shadow_pass)
+      end
+
+      private def culled?(effective : Float32, previous : Int32?, settings : LODSettings3D?, shadow_pass : Bool) : Bool
+        cull_floor = settings ? {@cull_fraction, settings.cull_fraction}.max : @cull_fraction
+        if shadow_pass
+          shadow_cull = settings ? {@shadow_cull_fraction, settings.shadow_cull_fraction, cull_floor}.max : {@shadow_cull_fraction, cull_floor}.max
+          shadow_cull > 0_f32 && effective < shadow_cull
+        elsif cull_floor > 0_f32
+          cull_band = {@hysteresis, cull_floor * 0.5_f32}.min
+          cutoff = previous ? cull_floor - cull_band : cull_floor
+          effective < cutoff
+        else
+          false
+        end
+      end
+
+      private def match_threshold(effective : Float32, previous : Int32?) : Int32
         @levels.each_with_index do |level, idx|
           threshold = level.min_screen_fraction
           if previous
-            if previous <= idx
-              threshold = (threshold - @hysteresis).clamp(0_f32, 1_f32)
-            else
-              threshold = (threshold + @hysteresis).clamp(0_f32, 1_f32)
-            end
+            delta = previous <= idx ? -@hysteresis : @hysteresis
+            threshold = (threshold + delta).clamp(0_f32, 1_f32)
           end
-          if screen_fraction >= threshold
-            chosen = idx
-            break
-          end
+          return idx if effective >= threshold
         end
-        chosen
+        @levels.size - 1
+      end
+
+      private def apply_lod_bounds(chosen : Int32, settings : LODSettings3D?, shadow_pass : Bool) : Int32
+        min_idx = settings ? settings.min_lod : 0
+        chosen = min_idx if chosen < min_idx
+        if shadow_pass
+          extra = settings ? {@shadow_lod_bias, settings.shadow_lod_bias}.max : @shadow_lod_bias
+          chosen += extra
+        end
+        chosen.clamp(0, @levels.size - 1)
       end
     end
 
@@ -141,16 +279,104 @@ class Garnet::Scene
   @lod_history = {} of UInt64 => Int32
 
   # Selects and caches the active LOD index for *entity* with hysteresis across frames.
-  def select_lod(entity : Entity, group : Components::LODGroup3D, screen_fraction : Float32) : Int32?
+  def select_lod(entity : Entity, group : Components::LODGroup3D, screen_fraction : Float32,
+                 settings : Components::LODSettings3D? = nil, *, shadow_pass : Bool = false) : Int32?
+    if shadow_pass
+      return group.select_level(screen_fraction, nil, settings: settings, shadow_pass: true)
+    end
     key = G.cache_key(entity)
     previous = @lod_history[key]?
-    selected = group.select_level(screen_fraction, previous)
+    selected = group.select_level(screen_fraction, previous, settings: settings, shadow_pass: false)
     if selected
       @lod_history[key] = selected
     else
       @lod_history.delete(key)
     end
     selected
+  end
+
+  # Selects and caches the active LOD tier for a multi-draw `Drawables3D` entity.
+  def select_drawables_lod(entity : Entity, model : Components::Drawables3D, screen_fraction : Float32,
+                           settings : Components::LODSettings3D? = nil, *, shadow_pass : Bool = false) : Int32?
+    if shadow_pass
+      return model.select_lod_level(screen_fraction, nil, settings: settings, shadow_pass: true)
+    end
+    key = G.cache_key(entity)
+    previous = @lod_history[key]?
+    selected = model.select_lod_level(screen_fraction, previous, settings: settings, shadow_pass: false)
+    if selected
+      @lod_history[key] = selected
+    else
+      @lod_history.delete(key)
+    end
+    selected
+  end
+
+  # Computes a combined local `Bounds3D` covering every draw in *draws*.
+  def self.combined_bounds(draws : Indexable(G::Draw3D)) : Garnet::Math::Bounds3D
+    return Garnet::Math::Bounds3D.new(Garnet::Math::Vec3.zero, Garnet::Math::Vec3.zero) if draws.empty?
+    min_x = min_y = min_z = Float32::INFINITY
+    max_x = max_y = max_z = -Float32::INFINITY
+    draws.each do |draw|
+      b = draw.mesh.bounds
+      {b.minimum.x, b.maximum.x}.each do |coord_x|
+        {b.minimum.y, b.maximum.y}.each do |coord_y|
+          {b.minimum.z, b.maximum.z}.each do |coord_z|
+            wx, wy, wz, _ = draw.transform.transform(coord_x, coord_y, coord_z, 1_f32)
+            min_x = wx if wx < min_x
+            max_x = wx if wx > max_x
+            min_y = wy if wy < min_y
+            max_y = wy if wy > max_y
+            min_z = wz if wz < min_z
+            max_z = wz if wz > max_z
+          end
+        end
+      end
+    end
+    return Garnet::Math::Bounds3D.new(Garnet::Math::Vec3.zero, Garnet::Math::Vec3.zero) unless min_x.finite?
+    Garnet::Math::Bounds3D.new(
+      Garnet::Math::Vec3.new(min_x, min_y, min_z),
+      Garnet::Math::Vec3.new(max_x, max_y, max_z),
+    )
+  end
+
+  # Returns a copy of *material* with mipmap *lod_bias* added to mipmapped base
+  # and PBR texture samplers (for coarse distant LOD tiers to cut texture
+  # bandwidth while keeping full PBR maps intact).
+  def self.bias_material_lod(material : G::Material3D, lod_bias : Float32) : G::Material3D
+    return material if lod_bias <= 0_f32
+    base_sampler = bias_sampler_lod(material.sampler, lod_bias)
+    phys = material.physical.try do |physical|
+      G::PhysicalMaterial3D.new(
+        metallic: physical.metallic, roughness: physical.roughness, emission: physical.emission,
+        metallic_roughness_map: physical.metallic_roughness_map.try { |map| G::MaterialMap3D.new(map.texture, bias_sampler_lod(map.sampler, lod_bias), uv_set: map.uv_set) },
+        normal_map: physical.normal_map.try { |map| G::MaterialMap3D.new(map.texture, bias_sampler_lod(map.sampler, lod_bias), uv_set: map.uv_set) },
+        occlusion_map: physical.occlusion_map.try { |map| G::MaterialMap3D.new(map.texture, bias_sampler_lod(map.sampler, lod_bias), uv_set: map.uv_set) },
+        emissive_map: physical.emissive_map.try { |map| G::MaterialMap3D.new(map.texture, bias_sampler_lod(map.sampler, lod_bias), uv_set: map.uv_set) },
+        normal_scale: physical.normal_scale, occlusion_strength: physical.occlusion_strength,
+      )
+    end
+    G::Material3D.new(
+      material.tint, material.texture, base_sampler, material.alpha, material.cutoff,
+      material.unlit?, material.double_sided?, region: material.region, program: material.program,
+      parameters: material.parameters, casts_shadow: material.casts_shadow?, physical: phys,
+      outline_pixels: material.outline_pixels, outline_distance: material.outline_distance,
+      soft_depth: material.soft_depth, reads_scene_depth: material.reads_scene_depth?,
+      depth_write: material.depth_write?, receives_planar_reflection: material.receives_planar_reflection?,
+      uv_set: material.uv_set, lightmap: material.lightmap, vertex: material.vertex,
+    )
+  end
+
+  private def self.bias_sampler_lod(sampler : G::Sampler3D, lod_bias : Float32) : G::Sampler3D
+    return sampler unless sampler.mipmapped?
+    G::Sampler3D.new(
+      sampler.mag, sampler.wrap_u, sampler.wrap_v,
+      min: sampler.min, mag: sampler.mag, mip: sampler.mip,
+      anisotropy: sampler.anisotropy,
+      lod_bias: sampler.lod_bias + lod_bias,
+      min_lod: sampler.min_lod,
+      max_lod: sampler.max_lod,
+    )
   end
 
   # Estimates the projected vertical screen-height fraction (`0..1`) of a local

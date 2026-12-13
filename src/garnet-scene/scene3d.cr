@@ -26,7 +26,7 @@ class Garnet::Scene
         new(false, fov_y.to_f32, near.to_f32, far.to_f32)
       end
 
-      def projection(aspect : Float32) : Garnet::Math::Mat4
+      def projection(aspect : Float32, *, far : Float32 = @far) : Garnet::Math::Mat4
         if orthographic?
           Garnet::Math::Mat4.orthographic(vertical * aspect, vertical, near, far)
         else
@@ -93,11 +93,28 @@ class Garnet::Scene
     end
 
     # A model pose or procedural group contributes local draws through the same hierarchy.
+    #
+    # Optionally carries a multi-tier LOD chain (`Drawables3D.with_lods` /
+    # `Drawables3D.auto_lod`) so high-poly models render at full fidelity up close
+    # and progressively simplify, bias mipmaps, drop shadow detail, or cull in
+    # the distance. `#each` and `#size` always reflect LOD0 (full fidelity).
     struct Drawables3D < Garnet::Component
       @draws : Array(G::Draw3D)
+      getter lod_levels : Array(LODDrawablesLevel3D)?
+      getter lod_bounds : Garnet::Math::Bounds3D?
+      getter hysteresis : Float32
+      getter cull_fraction : Float32
+      getter shadow_lod_bias : Int32
+      getter shadow_cull_fraction : Float32
 
       def initialize(draws : Enumerable(G::Draw3D))
         @draws = draws.to_a.dup
+        @lod_levels = nil
+        @lod_bounds = nil
+        @hysteresis = 0.02_f32
+        @cull_fraction = 0_f32
+        @shadow_lod_bias = 1
+        @shadow_cull_fraction = 0_f32
       end
 
       # Takes *draws* without copying it, for a caller that builds a fresh
@@ -106,7 +123,149 @@ class Garnet::Scene
         new(draws, adopt: true)
       end
 
+      # Creates a multi-LOD `Drawables3D` from pre-built detail tiers sorted by
+      # descending `min_screen_fraction`. LOD0 is always exposed via `#each` and `#size`.
+      def self.with_lods(levels : Enumerable(LODDrawablesLevel3D), *,
+                         hysteresis : Number = 0.02_f32,
+                         cull_fraction : Number = 0_f32,
+                         shadow_lod_bias : Int32 = 1,
+                         shadow_cull_fraction : Number = 0_f32) : self
+        list = levels.to_a
+        raise ArgumentError.new("Drawables3D.with_lods requires at least one level") if list.empty?
+        h = hysteresis.to_f32
+        c = cull_fraction.to_f32
+        sc = shadow_cull_fraction.to_f32
+        raise ArgumentError.new("LOD hysteresis must be finite and nonnegative") unless h.finite? && h >= 0_f32
+        raise ArgumentError.new("LOD cull_fraction must be finite and nonnegative") unless c.finite? && c >= 0_f32
+        raise ArgumentError.new("LOD shadow_cull_fraction must be finite and nonnegative") unless sc.finite? && sc >= 0_f32
+        raise ArgumentError.new("LOD shadow_lod_bias must be nonnegative") if shadow_lod_bias < 0
+        sorted = list.sort_by { |level| -level.min_screen_fraction }
+        lod0 = sorted.first.draws
+        bounds = Scene.combined_bounds(lod0)
+        new(lod0, sorted, bounds, h, c, shadow_lod_bias, sc)
+      end
+
+      # Builds automatic QEM LOD levels for *draws* according to *config*.
+      # Returns a single-tier `Drawables3D` when total static triangles are below
+      # `config.min_triangles`.
+      def self.auto_lod(draws : Enumerable(G::Draw3D), config : AutoLODConfig3D = AutoLODConfig3D.new) : self
+        list = draws.to_a
+        levels = build_auto_lod_levels(list, config)
+        return new(list) if levels.size <= 1
+        with_lods(levels,
+          hysteresis: config.hysteresis,
+          cull_fraction: config.cull_fraction,
+          shadow_lod_bias: config.shadow_lod_bias,
+          shadow_cull_fraction: config.shadow_cull_fraction)
+      end
+
+      # Generates progressive QEM LOD tiers for *draws* (skipping skinned or
+      # morphed draws and low-poly sub-meshes below `config.min_triangles`).
+      def self.build_auto_lod_levels(draws : Array(G::Draw3D), config : AutoLODConfig3D = AutoLODConfig3D.new) : Array(LODDrawablesLevel3D)
+        return [LODDrawablesLevel3D.new(draws, 0_f32, 0_f32)] if draws.empty? || config.ratios.size <= 1
+        static_tris = draws.sum(0) do |draw|
+          (draw.skin || draw.morph_weights || !draw.mesh.morph_targets.empty?) ? 0 : (draw.mesh.indices.size // 3)
+        end
+        return [LODDrawablesLevel3D.new(draws, 0_f32, 0_f32)] if static_tris < config.min_triangles
+
+        tier_count = config.ratios.size
+        per_draw_chains = draws.map do |draw|
+          tris = draw.mesh.indices.size // 3
+          if draw.skin || draw.morph_weights || !draw.mesh.morph_targets.empty? || tris < {config.min_triangles // 4, 24}.max
+            nil
+          else
+            G::MeshSimplifier.build_lod_chain(
+              draw.mesh, config.ratios,
+              preserve_seams: config.preserve_seams,
+              lock_boundaries: config.lock_boundaries,
+            )
+          end
+        end
+
+        Array(LODDrawablesLevel3D).new(tier_count) do |tier|
+          max_err = 0_f32
+          tier_draws = Array(G::Draw3D).new(draws.size)
+          draws.each_with_index do |draw, idx|
+            chain = per_draw_chains[idx]
+            mesh = if chain && (entry = chain[tier]?)
+                     max_err = entry.error if entry.error > max_err
+                     entry.mesh
+                   else
+                     draw.mesh
+                   end
+            mat = if tier >= 2 && config.distant_mip_bias > 0_f32
+                    Scene.bias_material_lod(draw.material, config.distant_mip_bias * (tier - 1))
+                  else
+                    draw.material
+                  end
+            tier_draws << G::Draw3D.new(mesh, draw.transform, material: mat, surface: draw.surface,
+              skin: draw.skin, highlighted: draw.highlighted?, morph_weights: draw.morph_weights)
+          end
+          LODDrawablesLevel3D.new(tier_draws, config.screen_fraction_for(tier, tier_count), max_err)
+        end
+      end
+
       protected def initialize(@draws : Array(G::Draw3D), *, adopt : Bool)
+        @lod_levels = nil
+        @lod_bounds = nil
+        @hysteresis = 0.02_f32
+        @cull_fraction = 0_f32
+        @shadow_lod_bias = 1
+        @shadow_cull_fraction = 0_f32
+      end
+
+      protected def initialize(@draws : Array(G::Draw3D), @lod_levels : Array(LODDrawablesLevel3D),
+                               @lod_bounds : Garnet::Math::Bounds3D, @hysteresis : Float32,
+                               @cull_fraction : Float32, @shadow_lod_bias : Int32,
+                               @shadow_cull_fraction : Float32)
+      end
+
+      def has_lods? : Bool
+        !!@lod_levels.try { |lv| lv.size > 1 }
+      end
+
+      def lod_count : Int32
+        @lod_levels.try(&.size) || 1
+      end
+
+      # Selects the active LOD tier index for *screen_fraction*, or `nil` when culled.
+      def select_lod_level(screen_fraction : Float32, previous : Int32? = nil, *,
+                           settings : LODSettings3D? = nil, shadow_pass : Bool = false) : Int32?
+        levels = @lod_levels || return 0
+        bias = settings ? settings.lod_bias : 1.0_f32
+        effective_fraction = (screen_fraction * bias).clamp(0_f32, 1_f32)
+        cull_floor = settings ? {@cull_fraction, settings.cull_fraction}.max : @cull_fraction
+        if shadow_pass
+          shadow_cull = settings ? {@shadow_cull_fraction, settings.shadow_cull_fraction, cull_floor}.max : {@shadow_cull_fraction, cull_floor}.max
+          return if shadow_cull > 0_f32 && effective_fraction < shadow_cull
+        elsif cull_floor > 0_f32
+          cull_band = {@hysteresis, cull_floor * 0.5_f32}.min
+          cutoff = previous ? cull_floor - cull_band : cull_floor
+          return if effective_fraction < cutoff
+        end
+
+        chosen = levels.size - 1
+        levels.each_with_index do |level, idx|
+          threshold = level.min_screen_fraction
+          if previous && !shadow_pass
+            if previous <= idx
+              threshold = (threshold - @hysteresis).clamp(0_f32, 1_f32)
+            else
+              threshold = (threshold + @hysteresis).clamp(0_f32, 1_f32)
+            end
+          end
+          if effective_fraction >= threshold
+            chosen = idx
+            break
+          end
+        end
+        min_idx = settings ? settings.min_lod : 0
+        chosen = min_idx if chosen < min_idx
+        if shadow_pass
+          extra = settings ? {@shadow_lod_bias, settings.shadow_lod_bias}.max : @shadow_lod_bias
+          chosen += extra
+        end
+        chosen.clamp(0, levels.size - 1)
       end
 
       def each(& : G::Draw3D ->) : Nil
@@ -270,8 +429,8 @@ class Garnet::Scene
     end
 
     # Per-camera lens and film post-processing stack attached to a `Camera3D`
-    # entity (skybox override, HDR bloom, depth-driven bokeh DoF, tone
-    # mapping, vignette, 3D ColorLUT grading, FXAA). Only views rendered through
+    # entity (skybox override, depth-driven bokeh DoF, HDR bloom, tone
+    # mapping, 3D ColorLUT grading, vignette, FXAA). Only views rendered through
     # that camera receive these passes, keeping editor viewports and secondary
     # render-to-texture cameras isolated.
     struct PostProcess3D < Garnet::Component
@@ -396,8 +555,8 @@ class Garnet::Scene
   end
 
   # Extracts a 3D scene and records it onto *canvas* inside *rect*, applying
-  # any per-camera `PostProcess3D` stack (skybox, HDR bloom, depth-of-field,
-  # tone map, vignette, ColorLUT, FXAA) attached to *camera*. Returns the
+  # any per-camera `PostProcess3D` stack (skybox, depth-of-field, HDR bloom,
+  # tone map, ColorLUT, vignette, FXAA) attached to *camera*. Returns the
   # extracted `Frame3D`.
   #
   # A *debug_view* other than `Graphics::DebugView3D::Lit` sets the frame's
@@ -505,9 +664,10 @@ class Garnet::Scene
     lights.clear
     parent = root.parent.try { |entity| world_transform_3d(entity) } || Garnet::Math::Mat4.identity
     culler = acquire_culler(projection)
+    lod_settings = root[S::LODSettings3D]?
     occluders = root[S::OcclusionCulling3D]? ? [] of Tuple(Entity, G::Mesh3D, Garnet::Math::Mat4) : nil
     begin
-      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera_world, culler), active_drawables_3d(root.world), lights, active, false, occluders)
+      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera_world, culler, lod_settings: lod_settings), active_drawables_3d(root.world), lights, active, false, occluders)
       cull_3d(culler, root.world)
       # Opaque draws keep traversal order; blended ones follow, back to front.
       if (occ_cfg = root[S::OcclusionCulling3D]?) && occluders && !occluders.empty?
@@ -548,21 +708,22 @@ class Garnet::Scene
     active_env = environment || G::Environment3D::DEFAULT
     shadow = if settings = root[S::ShadowView3D]?
                raise ArgumentError.new("Choose a single shadow view") if root[S::PointShadow3D]? || root[S::CascadedShadow3D]?
-               project_shadow_3d(root, parent, settings, active)
+               project_shadow_3d(root, parent, settings, active, camera_world, projection, lod_settings)
              elsif settings = root[S::PointShadow3D]?
                raise ArgumentError.new("Choose a single shadow view") if root[S::CascadedShadow3D]?
-               project_point_shadow(root, parent, settings, active)
+               project_point_shadow(root, parent, settings, active, camera_world, projection, lod_settings)
              elsif settings = root[S::CascadedShadow3D]?
                project_cascaded_shadow(root, parent, settings, active_env, projection, camera_world,
-                 settings_near: camera[S::Camera3D].near, settings_far: camera[S::Camera3D].far, active: active)
+                 lens: camera[S::Camera3D], aspect: target.width.to_f32 / target.height, view: view,
+                 active: active, lod_settings: lod_settings)
              end
     bound = root[S::Shadows3D]?.try do |settings|
       raise ArgumentError.new("Use one shadow configuration per scene view") if shadow
       settings.casters.map do |caster|
         view = caster.view
         native = case view
-                 when S::ShadowView3D  then project_shadow_3d(root, parent, view, active)
-                 when S::PointShadow3D then project_point_shadow(root, parent, view, active)
+                 when S::ShadowView3D  then project_shadow_3d(root, parent, view, active, camera_world, projection, lod_settings)
+                 when S::PointShadow3D then project_point_shadow(root, parent, view, active, camera_world, projection, lod_settings)
                  else                       raise ArgumentError.new("Unsupported shadow view")
                  end
         G::BoundShadow3D.new(caster.light_index, native)
@@ -670,24 +831,31 @@ class Garnet::Scene
 
   private def project_cascaded_shadow(root, parent, settings : S::CascadedShadow3D, environment : G::Environment3D,
                                       camera_vp : Garnet::Math::Mat4, camera_world : Garnet::Math::Mat4, *,
-                                      settings_near : Float32, settings_far : Float32, active : Dependencies) : G::Shadow3D
+                                      lens : S::Camera3D, aspect : Float32, view : Garnet::Math::Mat4, active : Dependencies,
+                                      lod_settings : S::LODSettings3D? = nil) : G::Shadow3D
     direction = settings.towards_light ||
                 environment.lights.find { |l| l.range == 0_f32 }.try(&.vector) ||
                 Garnet::Math::Vec3.new(0.45_f32, 0.85_f32, 0.40_f32)
-    far_bound = {settings_far, {settings.max_distance, settings_near + 1_f32}.max}.min
-    # First compute cascade matrices to obtain the widest cascade frustum for caster culling.
-    probe = G::Shadow3D.cascaded(direction, camera_vp, settings.resolution, [] of G::Draw3D,
-      near: settings_near, far: far_bound, cascades: settings.cascades, lambda: settings.lambda,
+    # The slice builder unprojects the camera's far corners. Use a
+    # matching truncated lens or the final slice follows the entire
+    # horizon, regardless of the configured shadow draw distance.
+    far_bound = {lens.far, {settings.max_distance, lens.near + 1_f32}.max}.min
+    fitted = far_bound < lens.far ? lens.projection(aspect, far: far_bound) * view : camera_vp
+    probe = G::Shadow3D.cascaded(direction, fitted, settings.resolution, [] of G::Draw3D,
+      near: lens.near, far: far_bound, cascades: settings.cascades, lambda: settings.lambda,
       bias: settings.bias, strength: settings.strength, filtered: settings.filtered?,
       blend: settings.blend, depth_padding: settings.depth_padding)
-    casters = collect_casters(root, parent, probe.cascade_views.last, camera_world, active)
+    casters = collect_casters(root, parent, probe.cascade_views.last, camera_world, active,
+      lod_camera: camera_world, lod_projection: camera_vp, lod_settings: lod_settings, cascades: probe.cascade_views)
     casters = group_draws_3d(casters) if root[S::GroupedDraws3D]?
     G::Shadow3D.cascaded(probe.cascade_views, probe.target, casters,
       splits: probe.cascade_splits, bias: settings.bias, strength: settings.strength,
       filtered: settings.filtered?, blend: settings.blend)
   end
 
-  private def project_shadow_3d(root, parent, settings, active) : G::Shadow3D
+  private def project_shadow_3d(root, parent, settings, active,
+                                main_camera : Garnet::Math::Mat4, main_projection : Garnet::Math::Mat4,
+                                lod_settings : S::LODSettings3D? = nil) : G::Shadow3D
     camera = settings.camera
     lens = camera[S::Camera3D]?
     unless root.world.same?(camera.world) && lens && lens.orthographic?
@@ -697,12 +865,15 @@ class Garnet::Scene
     inverse = world.inverse_affine_3d? || raise ArgumentError.new("Shadow camera transform must be invertible")
     target = settings.target
     projection = lens.projection(target.width.to_f32 / target.height) * inverse
-    casters = collect_casters(root, parent, projection, world, active)
+    casters = collect_casters(root, parent, projection, world, active,
+      lod_camera: main_camera, lod_projection: main_projection, lod_settings: lod_settings)
     casters = group_draws_3d(casters) if root[S::GroupedDraws3D]?
     G::Shadow3D.adopt(projection, target, casters, settings.bias, settings.strength, filtered: settings.filtered?)
   end
 
-  private def project_point_shadow(root, parent, settings, active) : G::Shadow3D
+  private def project_point_shadow(root, parent, settings, active,
+                                   main_camera : Garnet::Math::Mat4, main_projection : Garnet::Math::Mat4,
+                                   lod_settings : S::LODSettings3D? = nil) : G::Shadow3D
     node = settings.light
     light = node[S::Light3D]?.try(&.light)
     unless root.world.same?(node.world) && light && light.range > 0
@@ -713,16 +884,24 @@ class Garnet::Scene
     range = light.range
     mat = Garnet::Math::Mat4
     bounds = mat.orthographic(range * 2, range * 2, 0_f32, range * 2) * mat.identity.translate(-x, -y, -z - range)
-    casters = collect_casters(root, parent, bounds, world, active)
+    casters = collect_casters(root, parent, bounds, world, active,
+      lod_camera: main_camera, lod_projection: main_projection, lod_settings: lod_settings)
     G::Shadow3D.point(Garnet::Math::Vec3.new(x, y, z), range, settings.resolution, casters,
       near: settings.near, bias: settings.bias, strength: settings.strength)
   end
 
   # Extracts and culls shadow casters through *projection*.
-  private def collect_casters(root, parent, projection, camera, active) : Array(G::Draw3D)
+  private def collect_casters(root, parent, projection, camera, active, *,
+                              lod_camera : Garnet::Math::Mat4 = camera,
+                              lod_projection : Garnet::Math::Mat4 = projection,
+                              lod_settings : S::LODSettings3D? = nil,
+                              cascades : Array(Garnet::Math::Mat4)? = nil) : Array(G::Draw3D)
     culler = acquire_culler(projection)
+    culler.cascade_views = cascades
     begin
-      extract_3d_node(root, parent, DrawContext3D.new(self, active, projection, camera, culler), active_drawables_3d(root.world), nil, active, true)
+      ctx = DrawContext3D.new(self, active, projection, camera, culler,
+        shadow_pass: true, lod_camera: lod_camera, lod_projection: lod_projection, lod_settings: lod_settings)
+      extract_3d_node(root, parent, ctx, active_drawables_3d(root.world), nil, active, true)
       cull_3d(culler, root.world)
       culler.visible
     ensure
