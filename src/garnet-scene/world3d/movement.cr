@@ -396,7 +396,7 @@ class Garnet::Scene
     end
 
     private def self.find_default_target_in(entity : Garnet::Entity) : Garnet::Entity?
-      return nil if entity.dead?
+      return if entity.dead?
       return entity if entity[Components::CharacterController3D]? && entity[Components::Transform3D]?
       entity.children.each do |child|
         if found = find_default_target_in(child)
