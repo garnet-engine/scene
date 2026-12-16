@@ -566,3 +566,11 @@ entity << Components::Lightmapped3D.new(bake.lightmap(0))
 - **SSR, TAA & Upscaling (`lod3d.cr`)**: Attach `Components::SSR3D`, `Components::TAA3D`, or `Components::Upscaler3D` to a 3D root to forward settings directly onto the extracted `Graphics::Frame3D`.
 - **Large-World Floating Origin (`floating_origin.cr`)**: Install `Scene::FloatingOriginPlugin`, tag the focal entity with `Components::OriginAnchor3D`, and store 64-bit world coordinates in `Components::WorldPos3D` so `Transform3D` stays camera-relative in `Float32` precision with automatic `OriginShifted3D` events.
 - **2D Dynamic Lighting (`lighting2d.cr`)**: Attach `Components::Lighting2D` on a 2D root plus `Components::Light2D` / `Components::Occluder2D` on entities, then call `scene.extract_lighting_2d(root)` to produce a world-space `Graphics::Lighting2D` solver.
+
+### Authored sprite poses
+
+`Flipbook3D` accepts a normalized pivot measured from the top left of the
+displayed cell. The default `pivot_x: 0.5_f32, pivot_y: 1_f32` anchors the
+feet. For timeline playback set `playing: false` and supply the desired
+`frame`, `row` and `flip_x`. The flipbook plugin refreshes geometry after
+external pose changes, retaining it across unchanged frames.
