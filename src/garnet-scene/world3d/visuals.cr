@@ -61,6 +61,8 @@ class Garnet::Scene
       getter tint : Garnet::Color
       getter texture : Garnet::Graphics::Texture?
       getter texture_asset : String?
+      getter pivot_x : Float32
+      getter pivot_y : Float32
       getter down_row : Int32
       getter up_row : Int32
       getter left_row : Int32
@@ -70,7 +72,8 @@ class Garnet::Scene
                      @elapsed = 0.0_f32, @width = 1.4_f32, @height = 1.8_f32,
                      @playing = true, @flip_x = false, @casts_shadow = true,
                      @tint = Garnet::Color::WHITE, @texture = nil, @texture_asset = nil,
-                     @down_row = 0, @up_row = 1, @left_row = 2, @right_row = 3)
+                     @down_row = 0, @up_row = 1, @left_row = 2, @right_row = 3,
+                     @pivot_x = 0.5_f32, @pivot_y = 1_f32)
         @columns = {@columns, 1}.max
         @rows = {@rows, 1}.max
         @row = @row.clamp(0, @rows - 1)
@@ -84,8 +87,13 @@ class Garnet::Scene
         Flipbook3D.new(
           @columns, @rows, row.clamp(0, @rows - 1), frame.clamp(0, @columns - 1),
           @fps, elapsed, @width, @height, playing, flip_x, @casts_shadow,
-          @tint, @texture, @texture_asset, @down_row, @up_row, @left_row, @right_row,
+          @tint, @texture, @texture_asset, @down_row, @up_row, @left_row, @right_row, @pivot_x, @pivot_y,
         )
+      end
+
+      def visual_key
+        {@columns, @rows, @row, @frame, @width, @height, @flip_x, @casts_shadow, @tint,
+         @texture, @texture_asset, @pivot_x, @pivot_y}
       end
 
       # Returns normalized UV rect `{u0, v0, u1, v1}` for the current `(frame, row)`.
@@ -248,8 +256,8 @@ class Garnet::Scene
         G::Stream(Float32).new([
           -hw, 0_f32, 0_f32,
           hw, 0_f32, 0_f32,
-          hw * 0.65_f32, h, 0_f32,
-          -hw * 0.65_f32, h, 0_f32,
+          hw, h, 0_f32,
+          -hw, h, 0_f32,
         ]),
         G::Stream(UInt32).new([0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]),
         uvs: G::Stream(Float32).new([0_f32, 1_f32, 1_f32, 1_f32, 1_f32, 0_f32, 0_f32, 0_f32]),
@@ -277,6 +285,15 @@ class Garnet::Scene
   # publishing lit HD-2D sprite `Drawables3D` (+ optional `ContactShadow3D`).
   class Flipbook3DPlugin
     include Garnet::Plugin
+
+    private struct RenderedPose < Garnet::Component
+      getter sprite : Components::Flipbook3D
+      getter shadow : Components::ContactShadow3D?
+
+      def initialize(@sprite, @shadow)
+      end
+    end
+
     alias G = Garnet::Graphics
     alias M = Garnet::Math::Mat4
 
@@ -329,8 +346,10 @@ class Garnet::Scene
                     else
                       fb
                     end
-          needs_sync = !entity.has_component?(Components::Drawables3D) ||
-                       next_fb.frame != fb.frame || next_fb.row != fb.row
+          rendered = entity[RenderedPose]?
+          needs_sync = rendered.nil? || !entity.has_component?(Components::Drawables3D) ||
+                       rendered.sprite.visual_key != next_fb.visual_key ||
+                       rendered.shadow != entity[Components::ContactShadow3D]?
           updates << {entity, next_fb, needs_sync} if next_fb != fb || needs_sync
         end
         updates.each do |(entity, fb, needs_sync)|
@@ -343,14 +362,16 @@ class Garnet::Scene
     private def sync_flipbook(entity : Garnet::Entity, fb : Components::Flipbook3D) : Nil
       return if entity.dead?
       u0, v0, u1, v1 = fb.uv_bounds
-      hw = fb.width * 0.5_f32
-      h = fb.height
+      left = -fb.width * fb.pivot_x
+      right = left + fb.width
+      bottom = fb.height * (fb.pivot_y - 1_f32)
+      top = bottom + fb.height
       mesh = G::Mesh3D.new(
         G::Stream(Float32).new([
-          -hw, 0_f32, 0_f32,
-          hw, 0_f32, 0_f32,
-          hw, h, 0_f32,
-          -hw, h, 0_f32,
+          left, bottom, 0_f32,
+          right, bottom, 0_f32,
+          right, top, 0_f32,
+          left, top, 0_f32,
         ]),
         G::Stream(UInt32).new([0_u32, 1_u32, 2_u32, 0_u32, 2_u32, 3_u32]),
         uvs: G::Stream(Float32).new([u0, v1, u1, v1, u1, v0, u0, v0]),
@@ -366,6 +387,7 @@ class Garnet::Scene
         draws << G::Draw3D.new(SHADOW_DISC, sx, material: smat)
       end
       entity << Components::Drawables3D.new(draws)
+      entity << RenderedPose.new(fb, entity[Components::ContactShadow3D]?)
     end
   end
 
