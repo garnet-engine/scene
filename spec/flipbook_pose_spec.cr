@@ -26,3 +26,12 @@ describe Garnet::Scene::Flipbook3DPlugin do
     sprite_mesh(entity).positions.should be(mesh.positions)
   end
 end
+
+describe SpriteParts::Flipbook3D do
+  it "preserves packed regions through playback and mirrors inside the region" do
+    sprite = SpriteParts::Flipbook3D.new(crop_x: 0.125_f32, crop_y: 0.25_f32, crop_width: 0.5_f32, crop_height: 0.25_f32)
+    sprite.uv_bounds.should eq({0.125, 0.25, 0.625, 0.5})
+    sprite.with_playback(flip_x: true).uv_bounds.should eq({0.625, 0.25, 0.125, 0.5})
+    sprite.visual_key.should_not eq(SpriteParts::Flipbook3D.new.visual_key)
+  end
+end
