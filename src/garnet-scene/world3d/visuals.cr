@@ -67,13 +67,18 @@ class Garnet::Scene
       getter up_row : Int32
       getter left_row : Int32
       getter right_row : Int32
+      getter crop_x : Float32
+      getter crop_y : Float32
+      getter crop_width : Float32
+      getter crop_height : Float32
 
       def initialize(@columns = 4, @rows = 4, @row = 0, @frame = 0, @fps = 8.0_f32,
                      @elapsed = 0.0_f32, @width = 1.4_f32, @height = 1.8_f32,
                      @playing = true, @flip_x = false, @casts_shadow = true,
                      @tint = Garnet::Color::WHITE, @texture = nil, @texture_asset = nil,
                      @down_row = 0, @up_row = 1, @left_row = 2, @right_row = 3,
-                     @pivot_x = 0.5_f32, @pivot_y = 1_f32)
+                     @pivot_x = 0.5_f32, @pivot_y = 1_f32,
+                     @crop_x = 0_f32, @crop_y = 0_f32, @crop_width = 0_f32, @crop_height = 0_f32)
         @columns = {@columns, 1}.max
         @rows = {@rows, 1}.max
         @row = @row.clamp(0, @rows - 1)
@@ -87,17 +92,24 @@ class Garnet::Scene
         Flipbook3D.new(
           @columns, @rows, row.clamp(0, @rows - 1), frame.clamp(0, @columns - 1),
           @fps, elapsed, @width, @height, playing, flip_x, @casts_shadow,
-          @tint, @texture, @texture_asset, @down_row, @up_row, @left_row, @right_row, @pivot_x, @pivot_y,
+          @tint, @texture, @texture_asset, @down_row, @up_row, @left_row, @right_row, @pivot_x, @pivot_y, @crop_x, @crop_y, @crop_width, @crop_height,
         )
       end
 
       def visual_key
         {@columns, @rows, @row, @frame, @width, @height, @flip_x, @casts_shadow, @tint,
-         @texture, @texture_asset, @pivot_x, @pivot_y}
+         @texture, @texture_asset, @pivot_x, @pivot_y, @crop_x, @crop_y, @crop_width, @crop_height}
       end
 
       # Returns normalized UV rect `{u0, v0, u1, v1}` for the current `(frame, row)`.
       def uv_bounds : Tuple(Float32, Float32, Float32, Float32)
+        if @crop_width > 0 && @crop_height > 0
+          left = @crop_x.clamp(0_f32, 1_f32)
+          top = @crop_y.clamp(0_f32, 1_f32)
+          right = (left + @crop_width).clamp(left, 1_f32)
+          bottom = (top + @crop_height).clamp(top, 1_f32)
+          return @flip_x ? {right, top, left, bottom} : {left, top, right, bottom}
+        end
         u_step = 1.0_f32 / @columns.to_f32
         v_step = 1.0_f32 / @rows.to_f32
         u0 = @frame.to_f32 * u_step

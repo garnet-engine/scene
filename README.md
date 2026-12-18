@@ -574,3 +574,7 @@ displayed cell. The default `pivot_x: 0.5_f32, pivot_y: 1_f32` anchors the
 feet. For timeline playback set `playing: false` and supply the desired
 `frame`, `row` and `flip_x`. The flipbook plugin refreshes geometry after
 external pose changes, retaining it across unchanged frames.
+
+For irregular sheets set Flipbook3D's normalized crop_x, crop_y, crop_width
+and crop_height. Positive crop dimensions select a packed rectangle. A zero
+dimension restores grid playback. Mirroring stays inside the selected region.
