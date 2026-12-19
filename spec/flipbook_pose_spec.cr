@@ -35,3 +35,20 @@ describe SpriteParts::Flipbook3D do
     sprite.visual_key.should_not eq(SpriteParts::Flipbook3D.new.visual_key)
   end
 end
+
+describe Garnet::Scene do
+  it "projects sprite sockets in the rendered camera plane while preserving scale" do
+    world = Garnet::World.new
+    scene = Garnet::Scene.new
+    actor = world.spawn(SpriteParts::Transform3D.new(1, 2, 3, scale: 2), SpriteParts::Billboard3D.new(false))
+    camera = world.spawn(SpriteParts::Transform3D.look_at(Garnet::Math::Vec3.new(3, 2, 4), Garnet::Math::Vec3.new), SpriteParts::Camera3D.perspective(1))
+    matrix = scene.drawable_transform_3d(actor, camera)
+    matrix.translation.should eq(Garnet::Math::Vec3.new(1, 2, 3))
+    view = scene.camera_world_3d(camera).inverse_affine_3d? || fail "camera"
+    right = Garnet::Math::Vec3.new(1, 0, 0)
+    ((view * matrix).transform_direction(right) - right * 2_f32).length.should be < 0.0001_f32
+    scene.drawable_transform_3d(actor, nil).should eq(scene.world_transform_3d(actor))
+  ensure
+    world.try &.close
+  end
+end
