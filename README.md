@@ -578,3 +578,7 @@ external pose changes, retaining it across unchanged frames.
 For irregular sheets set Flipbook3D's normalized crop_x, crop_y, crop_width
 and crop_height. Positive crop dimensions select a packed rectangle. A zero
 dimension restores grid playback. Mirroring stays inside the selected region.
+
+Use `scene.drawable_transform_3d(entity, camera)` for sprite sockets and
+other points on a billboard. This applies the same facing and inherited
+scale as rendering. With no camera it returns the ordinary world transform.

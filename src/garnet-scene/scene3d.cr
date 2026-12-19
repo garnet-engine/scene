@@ -952,6 +952,16 @@ class Garnet::Scene
     entity.children.each { |child| extract_3d_node(child, world, context, drawables, lights, active, captured, occluders) }
   end
 
+  # The same camera-facing basis used at extraction, including inherited scale.
+  # Sprite sockets need this frame because child transforms inherit the
+  # original entity transform, not its render-only billboard orientation.
+  def drawable_transform_3d(entity : Entity, camera : Entity?) : Garnet::Math::Mat4
+    world = world_transform_3d(entity)
+    billboard = entity[S::Billboard3D]?
+    return world unless camera && billboard
+    billboard_transform(world, camera_world_3d(camera), billboard.upright?)
+  end
+
   private def billboard_transform(world, camera, upright)
     vector = Garnet::Math::Vec3
     right = vector.new(camera[0, 0], upright ? 0_f32 : camera[1, 0], camera[2, 0])
