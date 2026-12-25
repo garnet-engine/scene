@@ -209,7 +209,7 @@ class Garnet::Scene
         raise ArgumentError.new("Mask source must be a live direct child")
       end
     end
-    effects = context.effects? ? entity[C::Effects]? : nil
+    effects = context.effect_chain(entity)
     opacity = context.layer? ? (entity[C::Layer]?.try(&.opacity) || 1_f32) : 1_f32
     clip = context.clip? ? entity[C::Clip]? : nil
     blend = context.blend? ? entity[C::Blend]? : nil
@@ -233,7 +233,7 @@ class Garnet::Scene
 
     result = context.collect { draw_self_and_children(entity, world, context, global, mask) }
     if effects
-      result = G::Drawing.adopt([G::EffectsOp.new(result, effects.chain).as(G::DrawingOp)])
+      result = G::Drawing.adopt([G::EffectsOp.new(result, effects).as(G::DrawingOp)])
     end
     if mask || opacity != 1
       input = mask.try { |m| context.collect { emit(m.source, world, context, global) } }

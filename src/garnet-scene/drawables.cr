@@ -23,6 +23,7 @@ class Garnet::Scene
     # :nodoc: Presence of optional structural components in the extracted world.
     getter? visibility = true, viewport = true, mask = true, effects = true, layer = true, clip = true, blend = true, z = true
     # :nodoc:
+    getter? sprite_materials = true, post_materials = true
     getter? global = false
 
     # :nodoc:
@@ -37,12 +38,37 @@ class Garnet::Scene
         @viewport = world.count(Graphics::Components::Viewport) > 0
         @mask = world.count(Graphics::Components::Mask) > 0
         @effects = world.count(Graphics::Components::Effects) > 0
+        @sprite_materials = world.count(Components::MaterialRef2D) > 0
+        @post_materials = world.count(Components::PostProcessRef2D) > 0
         @layer = world.count(Graphics::Components::Layer) > 0
         @clip = world.count(Graphics::Components::Clip) > 0
         @blend = world.count(Graphics::Components::Blend) > 0
         @z = world.count(Components::Z) > 0
         @global = trusted && world.count(Components::GlobalTransform) > 0
       end
+    end
+
+    # Combine native effects and a shared post pass without changing the
+    # original chain or adding an intermediate layer.
+    def effect_chain(entity : Entity) : Graphics::EffectChain?
+      chain = effects? ? entity[Graphics::Components::Effects]?.try(&.chain) : nil
+      if post_materials? && (ref = entity[Components::PostProcessRef2D]?) && (material = lookup(entity, ref.material))
+        passes = chain.try(&.effects) || [] of Graphics::ImageEffect
+        passes << material.pass
+        return Graphics::EffectChain.new(passes, fuse_color_grade: chain.nil? || chain.fuse_color_grade?)
+      end
+      chain
+    end
+
+    def sprite_primitive(entity, sprite)
+      if sprite_materials? && (ref = entity[Components::MaterialRef2D]?) && (material = lookup(entity, ref.material))
+        return material.primitive(sprite)
+      end
+      sprite.primitive
+    end
+
+    private def lookup(entity, id)
+      entity.world.try(&.resource?(MaterialLibrary2D)).try(&.[id]?)
     end
 
     # Appends *operation* to the entity's output.
@@ -394,8 +420,8 @@ class Garnet::Scene
       output << Graphics::PrimitiveOp.new(Graphics::MeshPrimitive.new(Graphics::Draw.new(mesh.mesh, mesh.material)), transform)
       nil
     }))
-    insert(list, TypedDrawable(Graphics::Components::Sprite).new(400, ->(_entity : Entity, sprite : Graphics::Components::Sprite, transform : Garnet::Math::Mat4, output : DrawContext) {
-      output << Graphics::PrimitiveOp.new(sprite.primitive, sprite.placement(transform))
+    insert(list, TypedDrawable(Graphics::Components::Sprite).new(400, ->(entity : Entity, sprite : Graphics::Components::Sprite, transform : Garnet::Math::Mat4, output : DrawContext) {
+      output << Graphics::PrimitiveOp.new(output.sprite_primitive(entity, sprite), sprite.placement(transform))
       nil
     }))
     insert(list, TypedDrawable(Graphics::Components::Surface).new(500, ->(_entity : Entity, surface : Graphics::Components::Surface, transform : Garnet::Math::Mat4, output : DrawContext) {

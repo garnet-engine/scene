@@ -58,6 +58,7 @@ class Garnet::Scene
       schedule = world.schedule
       schedule.add(:post_update, order: ANIMATION_ORDER, name: "scene.sprite_animation") do |w, seconds|
         Animations.advance(w, seconds)
+        w.resource?(MaterialLibrary2D).try(&.advance(seconds))
       end
       schedule.add(:post_update, order: CAMERA_FOLLOW_ORDER, name: "scene.camera_follow") do |w, seconds|
         Cameras.follow(w, seconds, scene)

@@ -260,6 +260,27 @@ tint, flip_x: false, flip_y: false)` mirrors the image inside its rectangle
 with `flip_x`/`flip_y`. `sprite.with_region(region)` swaps the image and
 keeps the rest.
 
+A sprite can use a shared shader without changing its atlas or animation.
+Register a compiled `Graphics::CanvasShaderPass` in the world's library.
+Use `MaterialRef2D` on a sprite to affect only its draw. For a whole
+subtree, put `PostProcessRef2D` on its root.
+
+```crystal
+library = world.resource(Garnet::Scene::MaterialLibrary2D) { Garnet::Scene::MaterialLibrary2D.new }
+library["glow"] = Garnet::Scene::Material2D.new(glow_pass, blend: :additive)
+hero << Garnet::Scene::Components::MaterialRef2D.new("glow")
+group << Garnet::Scene::Components::PostProcessRef2D.new("glow")
+```
+
+Sprite tint multiplies material tint. Post-processing uses just the pass
+after any existing effects, before masking and opacity. Replacing or deleting
+the entry takes effect on the next extraction. Missing materials preserve
+the original drawing. For animated shaders, use `library.animate(id)`
+with a block taking elapsed seconds and returning a `Material2D`. The
+scene plugin advances this clock with scaled simulation time. A material
+is sampled once per time across all draws and cameras. Without the plugin,
+call `library.advance(seconds)` once per simulation step.
+
 `Graphics::TextureRegion#grid(frame_width, frame_height, columns:, rows:,
 margin:, spacing:, count:)` slices a sheet (or an atlas region) into frames in
 row-major order. `SpriteAtlas#frames("run_")` returns the named regions with
