@@ -758,6 +758,8 @@ class Garnet::Scene
     blended_pairs = [] of Tuple(Float32, Int32, G::Draw3D, Entity)
     idx = 0
     culler.ordered(view) do |draw, entity|
+      next unless draw.material.vertex || occluder_ids.includes?(G.cache_key(entity)) ||
+                  hiz.visible?(draw.mesh.bounds, projection * draw.transform)
       if draw.material.alpha.translucent?
         center = draw.mesh.bounds.center
         depth = (view * draw.transform).transform(center.x, center.y, center.z)[2]
@@ -770,16 +772,12 @@ class Garnet::Scene
     blended_pairs.unstable_sort_by! { |entry| {entry[0], entry[1]} }
     kept = [] of G::Draw3D
     opaque_pairs.each do |(draw, entity)|
-      if occluder_ids.includes?(G.cache_key(entity)) || hiz.visible?(draw.mesh.bounds, projection * draw.transform)
-        kept << draw
-        owner.try &.call(entity, draw)
-      end
+      kept << draw
+      owner.try &.call(entity, draw)
     end
     blended_pairs.each do |(_, _, draw, entity)|
-      if occluder_ids.includes?(G.cache_key(entity)) || hiz.visible?(draw.mesh.bounds, projection * draw.transform)
-        kept << draw
-        owner.try &.call(entity, draw)
-      end
+      kept << draw
+      owner.try &.call(entity, draw)
     end
     kept
   end
@@ -940,8 +938,13 @@ class Garnet::Scene
                end
     if in_range
       if occluders && (occ = entity[S::Occluder3D]?)
-        if occ_mesh = occ.mesh || entity[S::MeshDrawable3D]?.try(&.mesh)
-          occluders << {entity, occ_mesh, oriented}
+        if proxy = occ.mesh
+          occluders << {entity, proxy, oriented}
+        elsif drawable = entity[S::MeshDrawable3D]?
+          # The CPU rasterizer cannot evaluate the resolved vertex stage.
+          unless Scene.entity_material(entity, 0, drawable.material).vertex
+            occluders << {entity, drawable.mesh, oriented}
+          end
         end
       end
       highlighted = !!entity[S::Highlight3D]?

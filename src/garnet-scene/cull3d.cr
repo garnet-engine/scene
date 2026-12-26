@@ -79,7 +79,8 @@ class Garnet::Scene
     def add(draw : Graphics::Draw3D, owner : Entity, visible : Bool) : Nil
       @draws << draw
       @owners << owner
-      @states << (visible ? VISIBLE : PENDING)
+      # A vertex shader may move the entire mesh outside its static BVH node.
+      @states << ((visible || draw.material.vertex) ? VISIBLE : PENDING)
     end
 
     # Tests every pending draw against the projection, on *jobs* when

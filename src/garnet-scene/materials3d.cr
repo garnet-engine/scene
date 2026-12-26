@@ -107,14 +107,13 @@ class Garnet::Scene
     # *shared* in place of *draw*. When *shared* has a texture it wins whole,
     # with the UV set it samples; otherwise *draw*'s texture, region,
     # sampler, UV set and physical maps stay and everything else comes from
-    # *shared*. A shared material without a program keeps *draw*'s program
-    # and parameters, so a plain material leaves a model's shading program
-    # (such as stylized lighting) alone, and one without a lightmap keeps
-    # *draw*'s, which belongs to the instance rather than the material.
+    # *shared*. Both shader stages use the same parameter block, so keep
+    # them together when a plain material inherits the model's shaders.
+    # The instance lightmap survives unless explicitly replaced.
     def self.merge(shared : G::Material3D, draw : G::Material3D) : G::Material3D
-      keep_program = shared.program.nil? && !draw.program.nil?
+      inherit_shaders = !shared.program && !shared.vertex && (draw.program || draw.vertex)
       lightmap = shared.lightmap || draw.lightmap
-      if (shared.texture || draw.texture.nil? && draw.physical.nil?) && !keep_program
+      if (shared.texture || draw.texture.nil? && draw.physical.nil?) && !inherit_shaders
         return lit(shared, lightmap)
       end
       texture, region, sampler, physical, uv_set = if shared.texture
@@ -122,9 +121,10 @@ class Garnet::Scene
                                                    else
                                                      {draw.texture, draw.region, draw.sampler, shared.physical || draw.physical, draw.uv_set}
                                                    end
-      program, parameters = keep_program ? {draw.program, draw.parameters} : {shared.program, shared.parameters}
+      shaders = inherit_shaders ? draw : shared
       G::Material3D.new(shared.tint, texture, sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
-        region: region, program: program, parameters: parameters, casts_shadow: shared.casts_shadow?,
+        region: region, program: shaders.program, vertex: shaders.vertex, parameters: shaders.parameters,
+        casts_shadow: shared.casts_shadow?,
         physical: physical, outline_pixels: shared.outline_pixels,
         outline_distance: shared.outline_distance, soft_depth: shared.soft_depth,
         reads_scene_depth: shared.reads_scene_depth?, depth_write: shared.depth_write?,
