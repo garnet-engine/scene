@@ -68,6 +68,23 @@ describe Garnet::Scene::MaterialLibrary3D do
     Garnet::Scene::MaterialLibrary3D.merge(glow, stylized).program.should eq(MatG::Materials3D::LIGHT_SHAFT_PROGRAM)
   end
 
+  it "keeps the two shader stages and their parameter block together when merging textures" do
+    vertex = MatG::Vertex3D.new(MatG::Shaders::Mesh3D::MESH3D_VERTEX, MatG::Shaders::StylizedLit::StylizedLitParameters)
+    block = MatG::Shaders::StylizedLit::StylizedLitParameters.new
+    block.specular_strength = 0.5_f32
+    displaced = MatG::Material3D.new(vertex: vertex, parameters: MatG::ShaderParameters.new(block))
+    textured = MatG::Material3D.new(texture: MatG::Drawing.white)
+    library = Garnet::Scene::MaterialLibrary3D
+    [library.merge(displaced, textured), library.merge(textured, displaced)].each do |combined|
+      combined.vertex.should be(vertex)
+      combined.parameters.should eq(displaced.parameters)
+      combined.texture.should eq(textured.texture)
+    end
+    fragment = MatG::Material3D.new(program: MatG::Materials3D::LIGHT_SHAFT_PROGRAM)
+    library.merge(displaced, fragment).program.should be_nil
+    library.merge(fragment, displaced).vertex.should be_nil
+  end
+
   it "keeps a draw's UV set with its texture and an instance's lightmap" do
     texture = MatG::Texture.new(MatG::Image.new(1, 1, Bytes[255, 0, 0, 255]))
     baked = MatG::Lightmap3D.new(MatG::LightmapResult.new(1, 1, [1_f32, 1_f32, 1_f32], [true]).to_texture, scale_offset: {0.5, 0.5, 0, 0})

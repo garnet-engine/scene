@@ -559,10 +559,18 @@ Extraction looks materials up every frame, so changing one in the library
 (`library["props.wood"] = material`) restyles every entity that uses it on
 the next frame. A shared material without a texture keeps each draw's own
 texture, sampler, UV set and physical maps (`MaterialLibrary3D.merge`), so
-one material can dress differently textured meshes. A shared material without a
-program also keeps the draw's program and parameters, such as a model's
-stylized lighting, and one without a lightmap keeps the draw's. `SceneData`
-fills the library from material assets.
+one material can dress differently textured meshes. A shared material with
+no custom shaders keeps both of the draw's shader stages and their parameters.
+If the shared material defines either stage, it supplies the whole shader pair
+and parameter block. An omitted lightmap inherits the draw's lightmap.
+`SceneData` fills the library from material assets.
+
+Custom vertex shaders can move geometry beyond its original bounds. Scene
+extraction keeps these draws through frustum, BVH and software Hi-Z tests,
+including captured planes. A displaced mesh cannot serve as an automatic
+`Occluder3D` because the CPU cannot predict its silhouette. Supply an explicit
+`Occluder3D.new(proxy_mesh)` only when the proxy remains covered throughout
+the deformation. Authored visibility ranges and LOD policies still apply.
 
 ## Baked lightmaps
 

@@ -447,7 +447,7 @@ class Garnet::Scene
   # *material* of draw *index* as the entity's `MaterialRef3D` (resolved
   # through the world's `MaterialLibrary3D`), `ShaderMaterial3D` and
   # `Lightmapped3D` change it.
-  private def self.entity_material(entity : Entity, index : Int32, material : Graphics::Material3D) : Graphics::Material3D
+  protected def self.entity_material(entity : Entity, index : Int32, material : Graphics::Material3D) : Graphics::Material3D
     if (ref = entity[Components::MaterialRef3D]?) && (library = entity.world.try(&.resource?(MaterialLibrary3D)))
       material = library.apply(ref, index, material)
     end
@@ -499,7 +499,7 @@ class Garnet::Scene
     insert(list, TypedDrawable3D(Components::Plane2D).new(150, ->(entity : Entity, plane : Components::Plane2D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
       return nil if output.captured?
       local = transform.scale(plane.width, plane.height, 1_f32)
-      if output.visible?(Graphics::Mesh3D::PLANE.bounds, local)
+      if plane.material.vertex || output.visible?(Graphics::Mesh3D::PLANE.bounds, local)
         surface = Graphics::Surface3D.new(output.capture(entity), plane.target)
         output.append_visible(Graphics::Draw3D.new(Graphics::Mesh3D::PLANE, local, material: plane.material, surface: surface, highlighted: output.highlighted?))
       end

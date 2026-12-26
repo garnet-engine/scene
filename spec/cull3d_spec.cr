@@ -89,3 +89,69 @@ describe "3D view culling" do
     allocated.should be < 16 * 1024
   end
 end
+
+describe "scene vertex displacement" do
+  it "keeps custom vertex draws out of static BVH rejection" do
+    world = Garnet::World.new
+    owner = world.create
+    culler = Garnet::Scene::Culler3D.new
+    culler.reset(CullM::Mat4.identity)
+    offscreen = CullM::Mat4.identity.translate(100_f32, 0_f32, 0_f32)
+    mesh = CullG::Mesh3D::UNIT_BOX
+    vertex = CullG::Vertex3D.new(CullG::Shaders::Mesh3D::MESH3D_VERTEX)
+    moving = CullG::Draw3D.new(mesh, offscreen, material: CullG::Material3D.new(vertex: vertex))
+    culler.add(CullG::Draw3D.new(mesh, offscreen), owner, false)
+    culler.add(moving, owner, false)
+    culler.cull_bvh(culler.build_bvh)
+    culler.visible.should eq([moving])
+  end
+
+  it "captures a displaced plane even when its original bounds are offscreen" do
+    scene = Garnet::Scene.new
+    world = Garnet::World.new
+    root = world.create
+    camera = world.create(root)
+    camera << CullC::Camera3D.orthographic(10_f32)
+    camera << CullC::Transform3D.new(0_f32, 0_f32, 6_f32)
+    vertex = CullG::Vertex3D.new(CullG::Shaders::Mesh3D::MESH3D_VERTEX)
+    [CullG::Material3D.new, CullG::Material3D.new(vertex: vertex)].each do |material|
+      plane = world.create(root)
+      plane << CullC::Transform3D.new(100_f32, 0_f32, 0_f32)
+      plane << CullC::Plane2D.new(CullG::RenderTarget.new(8, 8), 1_f32, 1_f32, material)
+    end
+    frame = scene.extract_3d(root, camera, CullG::RenderTarget.new(32, 32))
+    frame.draws.map(&.material.vertex).should eq([vertex])
+    frame.draws.first.surface.should_not be_nil
+  end
+
+  it "only uses static bounds and static occluders for software depth rejection" do
+    scene = Garnet::Scene.new
+    world = Garnet::World.new
+    root = world.create
+    root << CullC::OcclusionCulling3D.new(128, 64)
+    camera = world.create(root)
+    camera << CullC::Camera3D.perspective(1_f32, near: 0.5_f32, far: 100_f32)
+    camera << CullC::Transform3D.new(0_f32, 0_f32, 6_f32)
+    library = world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
+    mesh = CullG::Mesh3D::UNIT_BOX
+    wall = world.create(root)
+    wall << CullC::MeshDrawable3D.new(mesh)
+    wall << CullC::MaterialRef3D.new("wall")
+    wall << CullC::Occluder3D.new
+    wall << CullC::Transform3D.new(position: CullM::Vec3.new(0_f32, 0_f32, 2_f32),
+      scale: CullM::Vec3.new(8_f32, 8_f32, 0.5_f32))
+    vertex = CullG::Vertex3D.new(CullG::Shaders::Mesh3D::MESH3D_VERTEX)
+    moving = CullG::Material3D.new(vertex: vertex)
+    hidden, opaque, blended = [CullG::Material3D.new, moving, CullG::Material3D.new(vertex: vertex, alpha: :blend)].map do |material|
+      node = world.create(root)
+      node << CullC::Transform3D.new(0_f32, 0_f32, -4_f32)
+      node << CullC::MeshDrawable3D.new(mesh, material)
+      node
+    end
+    extract(scene, root, camera)[1].should eq([wall, opaque, blended].map(&.object_id))
+    library["wall"] = moving
+    extract(scene, root, camera)[1].should eq([wall, hidden, opaque, blended].map(&.object_id))
+    wall << CullC::Occluder3D.new(mesh)
+    extract(scene, root, camera)[1].should eq([wall, opaque, blended].map(&.object_id))
+  end
+end
