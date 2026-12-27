@@ -104,6 +104,65 @@ class Garnet::Scene
       MaterialLibrary3D.merge(shared, draw)
     end
 
+    # A fragment program can opt into projection with a trailing std140
+    # float4 array. Its size comes from the built-in projector's binding.
+    PROJECTOR_FIELD   = "mgDecalProjector"
+    PROJECTOR_VECTORS = G::Shaders::ProjectedDecal::ProjectedDecalParameters::SIZE // 16
+    private record Block, bytes : Bytes
+
+    # A generic mesh shader would shade the sides of the projector box.
+    # Only plain materials and programs with the projector contract are safe.
+    def self.projectable?(shared : G::Material3D) : Bool
+      return false if shared.vertex
+      program = shared.program || return true
+      projector_layout?(program)
+    end
+
+    private def self.projector_layout?(program)
+      field = program.parameter_fields.last? || return false
+      return false unless field.name == PROJECTOR_FIELD && field.type == "float4" && field.count == PROJECTOR_VECTORS
+      return false unless field.offset % 16 == 0 && field.offset.to_i64 + field.size == program.parameter_size
+      program.parameter_fields.each_with_index do |other, index|
+        break if index == program.parameter_fields.size - 1
+        size = other.count ? other.stride.to_i64 * other.elements : other.size
+        return false if other.name == PROJECTOR_FIELD || other.offset.to_i64 + size > field.offset
+      end
+      true
+    end
+
+    # Use the first material slot on a Decal3D. The projector owns the box,
+    # fade parameters and depth/blend state even when the shared asset is opaque.
+    def apply_decal(ref : Components::MaterialRef3D, projector : G::Material3D) : G::Material3D
+      return projector unless projector.program == G::Materials3D::PROJECTED_DECAL_PROGRAM
+      id = ref.material_for(0) || return projector
+      shared = @materials[id]? || return projector
+      return projector unless MaterialLibrary3D.projectable?(shared)
+      program = shared.program || projector.program
+      params = projector.parameters
+      if shared.program && (source = shared.parameters) && params
+        bytes = source.bytes
+        params.with_bytes { |data| bytes[bytes.size - data.size, data.size].copy_from(data) }
+        params = G::ShaderParameters.new(Block.new(bytes))
+      end
+      a, b = projector.tint, shared.tint
+      tint = Garnet::Color.new(a.red * b.red, a.green * b.green, a.blue * b.blue, a.alpha * b.alpha)
+      base = shared.texture ? shared : projector
+      G::Material3D.new(tint, base.texture, base.sampler, :blend, unlit: shared.unlit?, double_sided: false,
+        region: base.region, program: program, parameters: params, casts_shadow: false,
+        physical: decal_physical(shared, projector), reads_scene_depth: true, depth_write: false)
+    end
+
+    private def decal_physical(shared, projector)
+      values = shared.physical || return projector.physical
+      maps = projector.physical
+      return values if shared.program || !maps
+      G::PhysicalMaterial3D.new(values.metallic, values.roughness, values.emission,
+        metallic_roughness_map: values.metallic_roughness_map || maps.metallic_roughness_map,
+        normal_map: values.normal_map || maps.normal_map, normal_scale: values.normal_scale,
+        occlusion_map: values.occlusion_map || maps.occlusion_map, occlusion_strength: values.occlusion_strength,
+        emissive_map: values.emissive_map || maps.emissive_map)
+    end
+
     # *shared* in place of *draw*. When *shared* has a texture it wins whole,
     # with the UV set it samples; otherwise *draw*'s texture, region,
     # sampler, UV set and physical maps stay and everything else comes from

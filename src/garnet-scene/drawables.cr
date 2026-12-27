@@ -528,7 +528,7 @@ class Garnet::Scene
       end
       nil
     }))
-    insert(list, TypedDrawable3D(Components::Decal3D).new(250, ->(_entity : Entity, decal : Components::Decal3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
+    insert(list, TypedDrawable3D(Components::Decal3D).new(250, ->(entity : Entity, decal : Components::Decal3D, transform : Garnet::Math::Mat4, output : DrawContext3D) {
       return if decal.opacity <= 0_f32
       local = transform.scale(decal.size.x, decal.size.y, decal.size.z)
       if output.visible?(Graphics::Mesh3D::UNIT_BOX.bounds, local) && local.inverse_affine_3d?
@@ -541,6 +541,9 @@ class Garnet::Scene
           angle_cutoff: decal.angle_cutoff, angle_fade: decal.angle_fade,
           depth_fade: decal.depth_fade, edge_fade: decal.edge_fade,
           orm_packed: decal.orm_packed?, unlit: decal.unlit?, sampler: decal.sampler)
+        if (ref = entity[Components::MaterialRef3D]?) && (library = entity.world.try(&.resource?(MaterialLibrary3D)))
+          material = library.apply_decal(ref, material)
+        end
         output.append_visible(Graphics::Draw3D.new(Graphics::Mesh3D::UNIT_BOX, local, material: material))
       end
     }))

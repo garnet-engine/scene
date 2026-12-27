@@ -565,6 +565,21 @@ If the shared material defines either stage, it supplies the whole shader pair
 and parameter block. An omitted lightmap inherits the draw's lightmap.
 `SceneData` fills the library from material assets.
 
+On a `Decal3D`, `MaterialRef3D` uses slot zero. A shared PBR material
+supplies its texture and physical maps where present and multiplies the
+decal tint. The projector still controls transform, opacity, angle and
+edge fades, scene depth sampling and blending. Missing assets and
+incompatible programs leave the original decal intact.
+
+A custom fragment shader opts into projection by ending its parameter
+block with an aligned `float4 mgDecalProjector[7]`. The scene copies the
+stock `ProjectedDecalParameters` bytes into that field for each draw,
+leaving shared parameters unchanged. The first four vectors hold the
+inverse transform columns. The next two hold forward with opacity and
+right with angle cutoff. The last holds angle, depth and edge fades and
+the packed ORM flag. The shader must reconstruct the receiver from scene
+depth and clip to the box. Custom vertex programs are unsupported.
+
 Custom vertex shaders can move geometry beyond its original bounds. Scene
 extraction keeps these draws through frustum, BVH and software Hi-Z tests,
 including captured planes. A displaced mesh cannot serve as an automatic
