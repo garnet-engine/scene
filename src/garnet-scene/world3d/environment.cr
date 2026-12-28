@@ -261,6 +261,17 @@ class Garnet::Scene
 
     @scene = Garnet::Scene.new
     @splats = {} of UInt64 => SplatGrid
+    @surfaces = {} of UInt64 => TerrainSurface
+
+    # Use the map and uniforms prepared alongside this mesh, even while a
+    # replacement is still being built. The GPU map can outlive its source.
+    def surface?(entity_id : UInt64) : TerrainSurface?
+      @surfaces[entity_id]?
+    end
+
+    def register_surface(entity_id : UInt64, surface : TerrainSurface) : Nil
+      @surfaces[entity_id] = surface
+    end
 
     # Terrains whose mesh and splatmap are still being prepared on `Jobs`
     # workers. Foliage waits for them, so it scatters against final splats.
@@ -298,6 +309,7 @@ class Garnet::Scene
     end
 
     def unregister_splat(entity_id : UInt64) : Nil
+      @surfaces.delete(entity_id)
       @splats.delete(entity_id)
     end
 
@@ -467,6 +479,8 @@ class Garnet::Scene
                  else
                    G::Material3D.new(terrain.tint, atlas, casts_shadow: false, double_sided: false)
                  end
+      map = material.physical.try(&.occlusion_map) || splat.try { |tex| G::MaterialMap3D.new(tex) }
+      @sampler.register_surface(entity.id, TerrainSurface.new(map, terrain.tile_scale, terrain.cliff_slope, terrain.water_y))
       entity << Components::Drawables3D.new([G::Draw3D.new(mesh, material: material)])
       @built[entity.id] = terrain
     end

@@ -137,3 +137,59 @@ describe Garnet::Scene::Components::Lightmapped3D do
     MatC::Lightmapped3D.new.lightmap_for(0).should be_nil
   end
 end
+
+private struct TerrainTestParameters
+  SIZE   = 32
+  FIELDS = [
+    MatG::ShaderField.new("grain", "float", 0),
+    MatG::ShaderField.new("mgTerrainState", "float4", 16),
+  ]
+end
+
+describe "Terrain material graph inputs" do
+  it "binds the prepared splat independently of the atlas and keeps unrelated graph maps and values" do
+    world = Garnet::World.new
+    world.add_plugin(Garnet::Scene::Terrain3DPlugin.new)
+    library = world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
+    scene = Garnet::Scene.new
+    root = world.create
+    camera = world.create(root)
+    camera << MatC::Transform3D.new(position: MatM::Vec3.new(0_f32, 0_f32, 6_f32))
+    camera << MatC::Camera3D.orthographic(8_f32, near: 1_f32, far: 12_f32)
+    tile = world.create(root)
+    tile << MatC::Transform3D.new
+    tile << MatC::MaterialRef3D.new("grass")
+    paint = MatG::Texture.new(MatG::Image.new(1, 1, Bytes[0, 255, 0, 255], color_space: MatG::ColorSpace::Linear))
+    atlas = MatG::Texture.new(MatG::Image.new(1, 1, Bytes[100, 150, 200, 255]))
+    tile << MatC::Terrain3D.new(width: 4_f32, depth: 4_f32, columns: 2, rows: 2, splat_texture: paint,
+      cliff_slope: 0.32_f32, tile_scale: 2_f32, water_y: -4_f32)
+    program = MatG::Fragment3D.new(MatG::Shaders::ProjectedDecal::PROJECTED_DECAL_FRAGMENT, TerrainTestParameters)
+    grain, state = program.parameter_fields
+    params = MatG::ShaderParameters.zeroed(32).with(grain, [0.6_f32])
+    maps = MatG::ShaderMaps3D.new(slot3: MatG::MaterialMap3D.new(atlas))
+    library["grass"] = MatG::Material3D.new(texture: atlas, program: program, parameters: params,
+      physical: MatG::PhysicalMaterial3D.new(shader_maps: maps))
+    target = MatG::RenderTarget.new(40, 40)
+    extract = -> {
+      world.frame(0.016_f32)
+      scene.extract_3d(root, camera, target).draws.first.material
+    }
+    result = extract.call
+    result.parameters.should_not(be_nil).values(state).should eq([2_f32, 0.32_f32, -4_f32, 3_f32])
+    result.parameters.should_not(be_nil).values(grain).should eq([0.6_f32])
+    result.physical.should_not(be_nil).occlusion_map.should_not(be_nil).texture.should eq(paint)
+    result.physical.should_not(be_nil).shader_maps.should_not(be_nil).slot3.should eq(maps.slot3)
+    result.texture.should eq(atlas)
+    params.values(state).should eq([0_f32] * 4)
+    tile << MatC::Terrain3D.new(width: 4_f32, depth: 4_f32, atlas_texture: atlas)
+    generated = extract.call
+    generated.physical.should_not(be_nil).occlusion_map.should_not(be_nil).texture.should_not eq(paint)
+    generated.parameters.should_not(be_nil).values(state).last.should eq(1_f32)
+    tile << MatC::Terrain3D.new(width: 4_f32, depth: 4_f32)
+    bare = extract.call
+    bare.physical.should_not(be_nil).occlusion_map.should be_nil
+    bare.parameters.should_not(be_nil).values(state).last.should eq(0_f32)
+    library.delete("grass")
+    extract.call.program.should be_nil
+  end
+end
