@@ -428,6 +428,21 @@ class Garnet::Scene
       end
     end
 
+    # Optional final pass over the camera's composited 3D image. Independent
+    # of the lens settings so lighting systems can update them at runtime.
+    struct PostProcessRef3D < Garnet::Component
+      getter material : String
+      getter? enabled : Bool
+
+      def initialize(@material, @enabled = true)
+      end
+
+      def resolve(camera : Entity) : G::CanvasShaderPass?
+        return unless enabled? && !material.empty?
+        camera.world.try(&.resource?(MaterialLibrary2D)).try(&.[material]?).try(&.pass)
+      end
+    end
+
     # Per-camera lens and film post-processing stack attached to a `Camera3D`
     # entity (skybox override, depth-driven bokeh DoF, HDR bloom, tone
     # mapping, 3D ColorLUT grading, vignette, FXAA). Only views rendered through
@@ -566,6 +581,45 @@ class Garnet::Scene
               rect : Garnet::Math::Rect, clear : Garnet::Color = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32),
               *, debug_view : G::DebugView3D = G::DebugView3D::Lit,
               &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
+    pass = camera[S::PostProcessRef3D]?.try(&.resolve(camera)) if debug_view.lit?
+    draw_root_3d(canvas, root, camera, target, rect, clear, debug_view, pass, &owner)
+  end
+
+  # :nodoc:
+  # A screen camera may see several independent roots. Keep their native
+  # lens stacks (including depth) separate, then filter the composition once.
+  def draw_camera_3d(roots : Array(Entity), camera : Entity, target : G::RenderTarget,
+                     rect : Garnet::Math::Rect, clear : Garnet::Color, *, isolate : Bool = false) : G::Drawing
+    pass = camera[S::PostProcessRef3D]?.try(&.resolve(camera))
+    # Canvas effects sample the entire destination. Give partial viewports
+    # local UVs and prevent opaque passes from covering adjacent cameras.
+    if isolate && pass
+      bounds = Garnet::Math::Rect.new(0_f32, 0_f32, target.width.to_f32, target.height.to_f32)
+      content = camera_content(roots, camera, target, bounds, clear, pass)
+      placement = Garnet::Math::Mat4.identity.translate(rect.x, rect.y).scale(rect.width, rect.height)
+      surface = G::SurfaceOp.new(content, target, G::Drawing::QUAD, placement)
+      return G::Drawing.adopt([surface] of G::DrawingOp)
+    end
+    camera_content(roots, camera, target, rect, clear, pass)
+  end
+
+  private def camera_content(roots, camera, target, rect, clear, pass) : G::Drawing
+    transparent = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)
+    G::Drawing.record do |canvas|
+      paint = ->(final : G::CanvasShaderPass?) do
+        roots.each_with_index do |root, index|
+          draw_root_3d(canvas, root, camera, target, rect, index == 0 ? clear : transparent, G::DebugView3D::Lit, final) { |_, _| }
+        end
+      end
+      if pass && roots.size > 1
+        canvas.effects(G::EffectChain.new([pass] of G::ImageEffect)) { paint.call(nil) }
+      else
+        paint.call(pass)
+      end
+    end
+  end
+
+  private def draw_root_3d(canvas, root, camera, target, rect, clear, debug_view, pass, &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
     post = debug_view.lit? ? camera[S::PostProcess3D]? : nil
     effective_target = if post && (post.bloom || post.tone_map || post.depth_of_field) && !target.format.hdr?
                          G::RenderTarget.new(target.width, target.height, format: G::ColorFormat::RGBA16F)
@@ -576,6 +630,7 @@ class Garnet::Scene
     frame = extract_3d(root, camera, effective_target, effective_clear, &owner)
     frame.debug_view = debug_view unless debug_view.lit?
     effects = post ? post_effects(post, camera, frame) : [] of G::ImageEffect
+    effects << pass if pass
     paint = -> do
       if sky = post.try(&.skybox)
         tint = post.try(&.skybox_tint) || Garnet::Color::WHITE
