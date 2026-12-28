@@ -565,6 +565,14 @@ If the shared material defines either stage, it supplies the whole shader pair
 and parameter block. An omitted lightmap inherits the draw's lightmap.
 `SceneData` fills the library from material assets.
 
+A terrain graph can end its parameter block with `float4 mgTerrainState`.
+On meshes prepared by `Terrain3DPlugin`, the scene supplies the tile scale,
+cliff slope threshold, water level and flags in that order. Flag 1 means
+the linear splat texture is bound to the occlusion sampler (slot 5), and
+flag 2 enables the water level. Painted splats work without an atlas.
+The binding tracks the prepared mesh while its replacement is loading.
+Ordinary graphs keep all five texture slots.
+
 On a `Decal3D`, `MaterialRef3D` uses slot zero. A shared PBR material
 supplies its texture and physical maps where present and multiplies the
 decal tint. The projector still controls transform, opacity, angle and

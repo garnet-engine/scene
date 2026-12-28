@@ -1,4 +1,28 @@
 class Garnet::Scene
+  # A Terrain Layer shader reserves the occlusion sampler for the linear
+  # splat map and a final float4 for scale, slope, water height and flags.
+  record TerrainSurface, splat : Graphics::MaterialMap3D?, scale : Float32, slope : Float32, water : Float32? do
+    alias G = Garnet::Graphics
+    FIELD = "mgTerrainState"
+
+    def parameters(base : G::ShaderParameters, field : G::ShaderField)
+      flags = (splat ? 1 : 0) + (water ? 2 : 0)
+      base.with(field, [scale, slope, water || 0_f32, flags.to_f32])
+    end
+
+    def physical(base : G::PhysicalMaterial3D?)
+      values = base || G::PhysicalMaterial3D.new
+      maps = values.shader_maps
+      if maps && maps.slot5
+        maps = G::ShaderMaps3D.new(slot3: maps.slot3, slot4: maps.slot4, slot6: maps.slot6)
+      end
+      G::PhysicalMaterial3D.new(values.metallic, values.roughness, values.emission,
+        metallic_roughness_map: values.metallic_roughness_map, normal_map: values.normal_map,
+        normal_scale: values.normal_scale, occlusion_map: splat, occlusion_strength: values.occlusion_strength,
+        emissive_map: values.emissive_map, shader_maps: maps)
+    end
+  end
+
   module Components
     # Draws the entity's meshes (`MeshDrawable3D`, `Drawables3D`) with shared
     # materials from the world's `MaterialLibrary3D`, looked up by ID each
@@ -98,10 +122,21 @@ class Garnet::Scene
     # region, sampler and physical maps when the shared material has no
     # texture (so one material can dress differently textured meshes).
     # Unknown IDs keep the draw's material.
-    def apply(ref : Components::MaterialRef3D, index : Int32, draw : G::Material3D) : G::Material3D
+    def apply(ref : Components::MaterialRef3D, index : Int32, draw : G::Material3D, entity : Entity? = nil) : G::Material3D
       id = ref.material_for(index) || return draw
       shared = @materials[id]? || return draw
+      if entity && (program = shared.program) && (field = terrain_field(program))
+        if surface = entity.world.try(&.resource?(TerrainSampler)).try(&.surface?(entity.id))
+          return MaterialLibrary3D.merge(shared, draw, surface, field)
+        end
+      end
       MaterialLibrary3D.merge(shared, draw)
+    end
+
+    private def terrain_field(program)
+      field = program.parameter_fields.last? || return
+      return unless field.name == TerrainSurface::FIELD && field.type == "float4" && field.count.nil?
+      field if MaterialLibrary3D.valid_tail?(program, field)
     end
 
     # A fragment program can opt into projection with a trailing std140
@@ -121,11 +156,15 @@ class Garnet::Scene
     private def self.projector_layout?(program)
       field = program.parameter_fields.last? || return false
       return false unless field.name == PROJECTOR_FIELD && field.type == "float4" && field.count == PROJECTOR_VECTORS
+      valid_tail?(program, field)
+    end
+
+    protected def self.valid_tail?(program, field)
       return false unless field.offset % 16 == 0 && field.offset.to_i64 + field.size == program.parameter_size
       program.parameter_fields.each_with_index do |other, index|
         break if index == program.parameter_fields.size - 1
         size = other.count ? other.stride.to_i64 * other.elements : other.size
-        return false if other.name == PROJECTOR_FIELD || other.offset.to_i64 + size > field.offset
+        return false if other.name == field.name || other.offset.to_i64 + size > field.offset
       end
       true
     end
@@ -175,19 +214,25 @@ class Garnet::Scene
       if (shared.texture || draw.texture.nil? && draw.physical.nil?) && !inherit_shaders
         return lit(shared, lightmap)
       end
-      texture, region, sampler, physical, uv_set = if shared.texture
-                                                     {shared.texture, shared.region, shared.sampler, shared.physical, shared.uv_set}
-                                                   else
-                                                     {draw.texture, draw.region, draw.sampler, shared.physical || draw.physical, draw.uv_set}
-                                                   end
+      source = shared.texture ? shared : draw
       shaders = inherit_shaders ? draw : shared
-      G::Material3D.new(shared.tint, texture, sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
-        region: region, program: shaders.program, vertex: shaders.vertex, parameters: shaders.parameters,
+      compose(shared, source, shaders, shaders.parameters, shared.physical || source.physical, lightmap)
+    end
+
+    protected def self.merge(shared, draw, surface, field) : G::Material3D
+      parameters = shared.parameters || return merge(shared, draw)
+      compose(shared, shared.texture ? shared : draw, shared, surface.parameters(parameters, field),
+        surface.physical(shared.physical), shared.lightmap || draw.lightmap)
+    end
+
+    private def self.compose(shared, source, shaders, parameters, physical, lightmap)
+      G::Material3D.new(shared.tint, source.texture, source.sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
+        region: source.region, program: shaders.program, vertex: shaders.vertex, parameters: parameters,
         casts_shadow: shared.casts_shadow?,
         physical: physical, outline_pixels: shared.outline_pixels,
         outline_distance: shared.outline_distance, soft_depth: shared.soft_depth,
         reads_scene_depth: shared.reads_scene_depth?, depth_write: shared.depth_write?,
-        receives_planar_reflection: shared.receives_planar_reflection?, uv_set: uv_set, lightmap: lightmap)
+        receives_planar_reflection: shared.receives_planar_reflection?, uv_set: source.uv_set, lightmap: lightmap)
     end
 
     private def self.lit(material : G::Material3D, lightmap : G::Lightmap3D?) : G::Material3D
