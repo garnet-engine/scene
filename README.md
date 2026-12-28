@@ -245,6 +245,14 @@ bloom, tone map, ColorLUT, vignette, FXAA). Pass
 frame carries the view and the post stack is skipped, so the raw debug image
 renders straight into *target*.
 
+Attach `Components::PostProcessRef3D.new("film")` to a 3D camera to run
+the world's `MaterialLibrary2D["film"]` pass after FXAA. This also works
+without a native lens stack. Screen cameras and `Plugin#extract_camera`
+filter their visible roots as one image. Other cameras and screen-space UI
+are unaffected. Set `enabled: false` to bypass the pass without losing the
+reference. Missing materials and debug views bypass it automatically.
+Raw `extract_3d` and `render_to_texture` still return the unfiltered view.
+
 To show a 3D view inside UI geometry instead (where UI panels must draw
 behind and in front of it), keep using a `View3D` node in the UI tree.
 

@@ -148,13 +148,9 @@ class Garnet::Scene
         end
         clear = clear_color || cam3d.try(&.clear_color) || Garnet::Color.new(0_f32, 0_f32, 0_f32, 1_f32)
         target = Graphics::RenderTarget.new(width, height)
-        if entity[Components::PostProcess3D]? && !roots.empty?
+        if !roots.empty? && (entity[Components::PostProcess3D]? || entity[Components::PostProcessRef3D]?)
           bounds = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
-          return Graphics::Drawing.record do |canvas|
-            roots.each_with_index do |root, idx|
-              @scene.draw_3d(canvas, root, entity, target, bounds, idx == 0 ? clear : transparent)
-            end
-          end
+          return @scene.draw_camera_3d(roots, entity, target, bounds, clear)
         end
         ops = [] of Graphics::DrawingOp
         placement = Garnet::Math::Mat4.identity.scale(w, h)
@@ -230,14 +226,9 @@ class Garnet::Scene
       clear = camera.clear_color
       queue.clear_color = clear if clear && full
       transparent = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)
-      if entity[Components::PostProcess3D]? && !roots.empty?
+      if !roots.empty? && (entity[Components::PostProcess3D]? || entity[Components::PostProcessRef3D]?)
         bounds = Garnet::Math::Rect.new(rect[0], rect[1], rect[2], rect[3])
-        drawing = Graphics::Drawing.record do |canvas|
-          roots.each_with_index do |root, index|
-            @scene.draw_3d(canvas, root, entity, target, bounds, index == 0 && clear ? clear : transparent)
-          end
-        end
-        queue.submit(drawing, camera.layer)
+        queue.submit(@scene.draw_camera_3d(roots, entity, target, bounds, clear || transparent, isolate: !full), camera.layer)
         return
       end
       operations = [] of Graphics::DrawingOp

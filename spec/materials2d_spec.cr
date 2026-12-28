@@ -88,3 +88,61 @@ describe Garnet::Scene::MaterialLibrary2D do
     samples.size.should eq(2)
   end
 end
+
+describe CanvasS::PostProcessRef3D do
+  it "filters the combined screen and preview once, independently of native lens effects" do
+    world = Garnet::World.new
+    plugin = CanvasScene::Plugin.new
+    world.add_plugin(plugin)
+    world.resource(CanvasScene::Screen).resize(64_f32, 64_f32)
+    library = world.resource(CanvasScene::MaterialLibrary2D) { CanvasScene::MaterialLibrary2D.new }
+    pass = canvas_effect("film")
+    library["film"] = CanvasScene::Material2D.new(pass)
+    2.times { world.spawn(CanvasS::Scene3DRoot.new) }
+    camera = world.spawn(CanvasS::Camera3D.perspective(1_f32), CanvasS::ScreenCamera3D.new, CanvasS::PostProcessRef3D.new("film"))
+    world.frame(1_f32 / 60_f32)
+    preview = -> { plugin.extract_camera(world, camera, 64, 64) || fail "Missing camera preview" }
+    [world.resource(CanvasScene::RenderQueue).compose, preview.call].each do |drawing|
+      op = drawing.find(&.is_a?(CanvasG::EffectsOp)).as(CanvasG::EffectsOp)
+      op.chain.effects.should eq([pass])
+      op.content.size.should eq(2)
+      op.content.all?(CanvasG::View3DOp).should be_true
+    end
+    world.resource(CanvasScene::RenderQueue).clear
+    camera << CanvasS::ScreenCamera3D.new(viewport: {0.5, 0, 0.5, 1})
+    world.frame(1_f32 / 60_f32)
+    surface = world.resource(CanvasScene::RenderQueue).compose[0].as(CanvasG::SurfaceOp)
+    surface.target.width.should eq(32)
+    surface.target.height.should eq(64)
+    surface.content[0].as(CanvasG::EffectsOp).chain.effects.should eq([pass])
+    camera << CanvasS::PostProcessRef3D.new("film", enabled: false)
+    preview.call.any?(CanvasG::EffectsOp).should be_false
+    camera << CanvasS::PostProcessRef3D.new("film")
+    library.delete("film")
+    preview.call.any?(CanvasG::EffectsOp).should be_false
+  ensure
+    world.try &.close
+  end
+
+  it "runs after antialiasing on the selected camera and bypasses debug views" do
+    world = Garnet::World.new
+    scene = CanvasScene.new
+    library = world.resource(CanvasScene::MaterialLibrary2D) { CanvasScene::MaterialLibrary2D.new }
+    pass = canvas_effect("film")
+    library["film"] = CanvasScene::Material2D.new(pass)
+    root = world.spawn(CanvasS::Scene3DRoot.new)
+    aa = CanvasG::Antialias.new
+    camera = world.spawn(CanvasS::Camera3D.perspective(1_f32), CanvasS::PostProcess3D.new(antialias: aa), CanvasS::PostProcessRef3D.new("film"))
+    other = world.spawn(CanvasS::Camera3D.perspective(1_f32))
+    rect = Garnet::Math::Rect.new(0_f32, 0_f32, 64_f32, 64_f32)
+    target = CanvasG::RenderTarget.new(64, 64)
+    draw = ->(cam : Garnet::Entity, debug : CanvasG::DebugView3D) do
+      CanvasG::Drawing.record { |canvas| scene.draw_3d(canvas, root, cam, target, rect, debug_view: debug) }
+    end
+    draw.call(camera, CanvasG::DebugView3D::Lit)[0].as(CanvasG::EffectsOp).chain.effects.should eq([aa, pass])
+    draw.call(camera, CanvasG::DebugView3D::Normals)[0].should be_a(CanvasG::View3DOp)
+    draw.call(other, CanvasG::DebugView3D::Lit)[0].should be_a(CanvasG::View3DOp)
+  ensure
+    world.try &.close
+  end
+end
