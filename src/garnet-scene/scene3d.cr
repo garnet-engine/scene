@@ -428,6 +428,47 @@ class Garnet::Scene
       end
     end
 
+    # Camera background, independent of lens effects and the final pass.
+    struct SkyMaterial3D < Garnet::Component
+      FIELD = "mgSkyBasis"
+      getter material : String
+      getter? enabled : Bool
+
+      def initialize(@material, @enabled = true)
+      end
+
+      # The last 16 bytes are the canvas time and blend controls.
+      def self.basis_field(fragment : G::Fragment2D)
+        field = fragment.parameter_fields.last? || return
+        return unless field.name == FIELD && field.type == "float4" && field.count == 3
+        return if field.attributes.has_key?("Group") || field.offset < 0 || field.offset % 16 != 0
+        return unless field.offset.to_i64 + 64 == fragment.parameter_size
+        fragment.parameter_fields.each_with_index do |other, index|
+          break if index == fragment.parameter_fields.size - 1
+          size = other.count ? other.stride.to_i64 * other.elements : other.size
+          return if other.name == FIELD || other.offset.to_i64 + size > field.offset
+        end
+        field
+      end
+
+      def resolve(camera : Entity, transform : Garnet::Math::Mat4, aspect : Float32) : G::CanvasShaderPass?
+        return unless enabled? && !material.empty?
+        pass = camera.world.try(&.resource?(MaterialLibrary2D)).try(&.[material]?).try(&.pass) || return
+        field = SkyMaterial3D.basis_field(pass.fragment) || return pass
+        params = pass.parameters || return
+        lens = camera[Camera3D]
+        # Parallel orthographic rays all point forward. A perspective ray
+        # spans the projected half-width and half-height at unit distance.
+        height = lens.orthographic? ? 0_f32 : ::Math.tan(lens.vertical * 0.5_f32).to_f32
+        values = Array(Float32).new(12)
+        {height * aspect, height, -1_f32}.each_with_index do |scale, col|
+          3.times { |row| values << transform[row, col] * scale }
+          values << 1_f32
+        end
+        G::CanvasShaderPass.new(pass.fragment, params.with(field, values), secondary: pass.secondary, aux: pass.aux)
+      end
+    end
+
     # Optional final pass over the camera's composited 3D image. Independent
     # of the lens settings so lighting systems can update them at runtime.
     struct PostProcessRef3D < Garnet::Component
@@ -608,7 +649,7 @@ class Garnet::Scene
     G::Drawing.record do |canvas|
       paint = ->(final : G::CanvasShaderPass?) do
         roots.each_with_index do |root, index|
-          draw_root_3d(canvas, root, camera, target, rect, index == 0 ? clear : transparent, G::DebugView3D::Lit, final) { |_, _| }
+          draw_root_3d(canvas, root, camera, target, rect, index == 0 ? clear : transparent, G::DebugView3D::Lit, final, index == 0) { |_, _| }
         end
       end
       if pass && roots.size > 1
@@ -619,25 +660,31 @@ class Garnet::Scene
     end
   end
 
-  private def draw_root_3d(canvas, root, camera, target, rect, clear, debug_view, pass, &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
+  private def draw_root_3d(canvas, root, camera, target, rect, clear, debug_view, pass, background = true, &owner : Entity, G::Draw3D -> Nil) : G::Frame3D
     post = debug_view.lit? ? camera[S::PostProcess3D]? : nil
     effective_target = if post && (post.bloom || post.tone_map || post.depth_of_field) && !target.format.hdr?
                          G::RenderTarget.new(target.width, target.height, format: G::ColorFormat::RGBA16F)
                        else
                          target
                        end
-    effective_clear = (post && post.skybox) ? Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32) : clear
+    if background && debug_view.lit?
+      sky = post.try(&.skybox)
+      if ref = camera[S::SkyMaterial3D]?
+        sky_pass = ref.resolve(camera, camera_world_3d(camera), target.width.to_f32 / target.height)
+      end
+    end
+    effective_clear = (sky || sky_pass) ? Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32) : clear
     frame = extract_3d(root, camera, effective_target, effective_clear, &owner)
     frame.debug_view = debug_view unless debug_view.lit?
     effects = post ? post_effects(post, camera, frame) : [] of G::ImageEffect
     effects << pass if pass
     paint = -> do
-      if sky = post.try(&.skybox)
+      if sky || sky_pass
         tint = post.try(&.skybox_tint) || Garnet::Color::WHITE
         canvas.save do
           canvas.translate(rect.x, rect.y)
           canvas.scale(rect.width, rect.height)
-          canvas.draw_mesh(G::Drawing::QUAD, G::Material.new(G::TextureRegion.new(sky), G::Sampler.new(G::Filter::Linear), tint))
+          canvas.draw_mesh(G::Drawing::QUAD, G::Material.new(G::TextureRegion.new(sky || G::Drawing.white), G::Sampler.new(G::Filter::Linear), tint, effect: sky_pass))
         end
       end
       canvas.draw_view(frame, rect)

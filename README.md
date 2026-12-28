@@ -245,6 +245,15 @@ bloom, tone map, ColorLUT, vignette, FXAA). Pass
 frame carries the view and the post stack is skipped, so the raw debug image
 renders straight into *target*.
 
+Attach `Components::SkyMaterial3D.new("sky")` to draw a shared
+`MaterialLibrary2D` pass behind the first visible 3D root, before camera
+effects. A Sky Direction graph receives the camera's world-space rays,
+including camera shake, field of view and viewport aspect. Translation
+has no effect. Orthographic rays stay parallel. The camera skybox supplies
+the source image and tint, with a white texture as the default. Disabling
+the component or removing the material restores the original background.
+Debug views bypass the sky.
+
 Attach `Components::PostProcessRef3D.new("film")` to a 3D camera to run
 the world's `MaterialLibrary2D["film"]` pass after FXAA. This also works
 without a native lens stack. Screen cameras and `Plugin#extract_camera`

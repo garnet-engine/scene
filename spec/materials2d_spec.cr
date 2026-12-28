@@ -146,3 +146,51 @@ describe CanvasS::PostProcessRef3D do
     world.try &.close
   end
 end
+
+describe CanvasS::SkyMaterial3D do
+  it "paints the sky once behind all roots and keeps camera inputs out of the shared pass" do
+    world = Garnet::World.new
+    plugin = CanvasScene::Plugin.new
+    world.add_plugin(plugin)
+    world.resource(CanvasScene::Screen).resize(80_f32, 40_f32)
+    library = world.resource(CanvasScene::MaterialLibrary2D) { CanvasScene::MaterialLibrary2D.new }
+    field = CanvasG::ShaderField.new("mgSkyBasis", "float4", 0, 3)
+    program = CanvasG::Fragment2D.custom("sky", parameter_size: 64, parameter_fields: [field])
+    base = CanvasG::ShaderParameters.zeroed(64)
+    library["sky"] = CanvasScene::Material2D.new(CanvasG::CanvasShaderPass.new(program, base))
+    2.times { world.spawn(CanvasS::Scene3DRoot.new) }
+    camera = world.spawn(CanvasS::Camera3D.perspective(Math::PI / 2), CanvasS::ScreenCamera3D.new, CanvasS::SkyMaterial3D.new("sky"))
+    world.frame(0.01_f32)
+    preview = -> { plugin.extract_camera(world, camera, 80, 40) || fail "Missing camera preview" }
+    [world.resource(CanvasScene::RenderQueue).compose, preview.call].each do |drawing|
+      drawing.size.should eq(3)
+      op = drawing[0].as(CanvasG::PrimitiveOp)
+      op.primitive.each_draw do |draw|
+        pass = draw.material.effect.as(CanvasG::CanvasShaderPass)
+        basis = pass.parameters.should_not(be_nil).values(field)
+        basis[0].as(Float32).should be_close(2, 0.001)
+        basis[5].as(Float32).should be_close(1, 0.001)
+        basis[10].should eq(-1_f32)
+      end
+      drawing[1].should be_a(CanvasG::View3DOp)
+      drawing[2].should be_a(CanvasG::View3DOp)
+    end
+    camera << CanvasS::Camera3D.orthographic(10)
+    camera << CanvasS::Transform3D.new(position: Garnet::Math::Vec3.new(30, 50, 100))
+    preview.call[0].as(CanvasG::PrimitiveOp).primitive.each_draw do |draw|
+      pass = draw.material.effect.as(CanvasG::CanvasShaderPass)
+      basis = pass.parameters.should_not(be_nil).values(field)
+      basis[0].should eq(0_f32)
+      basis[5].should eq(0_f32)
+      basis[10].should eq(-1_f32)
+    end
+    base.values(field).should eq([0_f32] * 12)
+    camera << CanvasS::SkyMaterial3D.new("sky", enabled: false)
+    preview.call.size.should eq(2)
+    camera << CanvasS::SkyMaterial3D.new("missing")
+    camera << CanvasS::PostProcess3D.new(skybox: CanvasG::Drawing.white)
+    preview.call.size.should eq(3)
+  ensure
+    world.try &.close
+  end
+end
