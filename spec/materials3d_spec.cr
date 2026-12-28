@@ -193,3 +193,54 @@ describe "Terrain material graph inputs" do
     extract.call.program.should be_nil
   end
 end
+
+private struct ParticleTestParameters
+  SIZE   = 32
+  FIELDS = [
+    MatG::ShaderField.new("radius", "float", 0),
+    MatG::ShaderField.new("mgParticleState", "float4", 16),
+  ]
+end
+
+describe "Particle material graph inputs" do
+  it "samples each live particle independently without mutating the shared instance" do
+    world = Garnet::World.new
+    world.add_plugin(Garnet::Scene::Particles3DPlugin.new)
+    library = world.resource(Garnet::Scene::MaterialLibrary3D) { Garnet::Scene::MaterialLibrary3D.new }
+    root = world.create
+    camera = world.create(root)
+    camera << MatC::Transform3D.new(position: MatM::Vec3.new(0_f32, 0_f32, 6_f32))
+    camera << MatC::Camera3D.orthographic(8_f32, near: 1_f32, far: 12_f32)
+    emitter = world.create(root)
+    emitter << MatC::ParticleEmitter3D.new(kind: MatC::ParticleEmitter3D::Kind::Smoke, count: 2,
+      intensity: 2_f32, tint: Garnet::Color.new(0.5, 1, 1, 0.5))
+    emitter << MatC::MaterialRef3D.new("mist")
+    program = MatG::Fragment3D.new(MatG::Shaders::FireParticle::FIRE_PARTICLE_FRAGMENT, ParticleTestParameters)
+    radius, state = program.parameter_fields
+    params = MatG::ShaderParameters.zeroed(32).with(radius, [0.45_f32])
+    library["mist"] = MatG::Material3D.new(tint: Garnet::Color.new(1, 0.5, 1, 0.5), alpha: :blend,
+      double_sided: true, casts_shadow: false, program: program, parameters: params)
+    scene = Garnet::Scene.new
+    extract = -> {
+      world.frame(0.1_f32)
+      scene.extract_3d(root, camera, MatG::RenderTarget.new(40, 40)).draws.map(&.material)
+    }
+    draws = extract.call
+    draws.size.should eq(2)
+    states = draws.map do |material|
+      material.tint.should eq(Garnet::Color.new(0.5, 0.5, 1, 0.25))
+      material.depth_write?.should be_false
+      material.parameters.should_not(be_nil).values(radius).should eq([0.45_f32])
+      material.parameters.should_not(be_nil).values(state)
+    end
+    states.map(&.[0]).sort_by!(&.as(Float32)).should eq([0.075_f32, 0.585_f32])
+    states.map(&.[1]).uniq!.size.should eq(2)
+    states.each(&.[2..].should(eq([2_f32, 3_f32])))
+    extract.call.first.parameters.should_not(be_nil).values(state).should_not eq(states.first)
+    params.values(state).should eq([0_f32] * 4)
+    library.delete("mist")
+    extract.call.first.program.should eq(MatG::Materials3D::FIRE_PARTICLE_PROGRAM)
+  ensure
+    world.try &.close
+  end
+end

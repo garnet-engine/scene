@@ -581,6 +581,12 @@ flag 2 enables the water level. Painted splats work without an atlas.
 The binding tracks the prepared mesh while its replacement is loading.
 Ordinary graphs keep all five texture slots.
 
+For `ParticleEmitter3D`, a graph with a trailing `float4 mgParticleState`
+receives normalized age, seed, intensity and the emitter kind plus one.
+The zero block is reserved for previews. Emitter and instance tints
+multiply. Each particle gets its own parameter copy while the graph
+retains its textures, blend mode and depth settings.
+
 On a `Decal3D`, `MaterialRef3D` uses slot zero. A shared PBR material
 supplies its texture and physical maps where present and multiplies the
 decal tint. The projector still controls transform, opacity, angle and

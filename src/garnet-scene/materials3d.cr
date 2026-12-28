@@ -125,7 +125,10 @@ class Garnet::Scene
     def apply(ref : Components::MaterialRef3D, index : Int32, draw : G::Material3D, entity : Entity? = nil) : G::Material3D
       id = ref.material_for(index) || return draw
       shared = @materials[id]? || return draw
-      if entity && (program = shared.program) && (field = terrain_field(program))
+      if draw.program == G::Materials3D::FIRE_PARTICLE_PROGRAM && (program = shared.program) && (field = draw_field(program, PARTICLE_FIELD))
+        return particle_material(shared, draw, field)
+      end
+      if entity && (program = shared.program) && (field = draw_field(program, TerrainSurface::FIELD))
         if surface = entity.world.try(&.resource?(TerrainSampler)).try(&.surface?(entity.id))
           return MaterialLibrary3D.merge(shared, draw, surface, field)
         end
@@ -133,9 +136,27 @@ class Garnet::Scene
       MaterialLibrary3D.merge(shared, draw)
     end
 
-    private def terrain_field(program)
+    PARTICLE_FIELD = "mgParticleState"
+
+    # The native fire shader packs kind (int), age, seed and intensity.
+    # Use kind + 1 so the zeroed graph block denotes a preview, even when
+    # a flame starts with age, seed and intensity all zero.
+    private def particle_material(shared, draw, field)
+      params = shared.parameters || return draw
+      native = draw.parameters || return draw
+      state = native.with_bytes do |data|
+        kind = IO::ByteFormat::LittleEndian.decode(Int32, data[0, 4])
+        values = Array(Float32).new(3) { |i| IO::ByteFormat::LittleEndian.decode(Float32, data[4 + i * 4, 4]) }
+        values << kind.to_f32 + 1_f32
+      end
+      a, b = draw.tint, shared.tint
+      tint = Garnet::Color.new(a.red * b.red, a.green * b.green, a.blue * b.blue, a.alpha * b.alpha)
+      MaterialLibrary3D.compose(shared, shared, shared, params.with(field, state), shared.physical, shared.lightmap, tint)
+    end
+
+    private def draw_field(program, name)
       field = program.parameter_fields.last? || return
-      return unless field.name == TerrainSurface::FIELD && field.type == "float4" && field.count.nil?
+      return unless field.name == name && field.type == "float4" && field.count.nil?
       field if MaterialLibrary3D.valid_tail?(program, field)
     end
 
@@ -225,8 +246,8 @@ class Garnet::Scene
         surface.physical(shared.physical), shared.lightmap || draw.lightmap)
     end
 
-    private def self.compose(shared, source, shaders, parameters, physical, lightmap)
-      G::Material3D.new(shared.tint, source.texture, source.sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
+    protected def self.compose(shared, source, shaders, parameters, physical, lightmap, tint = shared.tint)
+      G::Material3D.new(tint, source.texture, source.sampler, shared.alpha, shared.cutoff, shared.unlit?, shared.double_sided?,
         region: source.region, program: shaders.program, vertex: shaders.vertex, parameters: parameters,
         casts_shadow: shared.casts_shadow?,
         physical: physical, outline_pixels: shared.outline_pixels,
