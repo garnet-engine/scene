@@ -148,7 +148,7 @@ class Garnet::Scene
         end
         clear = clear_color || cam3d.try(&.clear_color) || Garnet::Color.new(0_f32, 0_f32, 0_f32, 1_f32)
         target = Graphics::RenderTarget.new(width, height)
-        if !roots.empty? && (entity[Components::PostProcess3D]? || entity[Components::PostProcessRef3D]?)
+        if !roots.empty? && (entity[Components::PostProcess3D]? || entity[Components::PostProcessRef3D]? || entity[Components::SkyMaterial3D]?)
           bounds = Garnet::Math::Rect.new(0_f32, 0_f32, w, h)
           return @scene.draw_camera_3d(roots, entity, target, bounds, clear)
         end
@@ -226,7 +226,7 @@ class Garnet::Scene
       clear = camera.clear_color
       queue.clear_color = clear if clear && full
       transparent = Garnet::Color.new(0_f32, 0_f32, 0_f32, 0_f32)
-      if !roots.empty? && (entity[Components::PostProcess3D]? || entity[Components::PostProcessRef3D]?)
+      if !roots.empty? && (entity[Components::PostProcess3D]? || entity[Components::PostProcessRef3D]? || entity[Components::SkyMaterial3D]?)
         bounds = Garnet::Math::Rect.new(rect[0], rect[1], rect[2], rect[3])
         queue.submit(@scene.draw_camera_3d(roots, entity, target, bounds, clear || transparent, isolate: !full), camera.layer)
         return
