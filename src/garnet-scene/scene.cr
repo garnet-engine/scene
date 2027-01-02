@@ -95,7 +95,7 @@ class Garnet::Scene
       context.operations = Array(G::DrawingOp).new(@operations_hint)
     end
     roots.each do |root|
-      validate_tree(root, Set(UInt64).new, Set(UInt64).new) unless root.world
+      validate_detached_tree(root) unless root.world
       emit(root, transform, context, context.global? && !root.world.nil? && root.parent.nil?)
     end
     operations = context.operations
@@ -106,6 +106,8 @@ class Garnet::Scene
 
   @operations_hint_key = 0_u64
   @operations_hint = 0
+  @validate_active = Set(UInt64).new
+  @validate_seen = Set(UInt64).new
 
   # Renders *root* and its descendants into a retained GPU texture. Coordinates
   # are local to *root*: its placement is omitted and child placements are kept.
@@ -128,7 +130,7 @@ class Garnet::Scene
 
   # :nodoc:
   def capture_viewport(source : Entity, context : DrawContext) : G::Drawing
-    validate_tree(source, Set(UInt64).new, Set(UInt64).new) unless source.world
+    validate_detached_tree(source) unless source.world
     if source.world.nil? || !source.world.same?(context.world)
       # A source outside the extracted World needs its own presence shortcuts.
       inner = DrawContext.new(self, context.active)
@@ -149,6 +151,17 @@ class Garnet::Scene
   private def capture_target(root, target) : G::RenderTarget
     target || root[C::Viewport]?.try(&.target) ||
       raise ArgumentError.new("Provide a RenderTarget or attach a Viewport to the entity")
+  end
+
+  private def validate_detached_tree(root : Entity) : Nil
+    @validate_active.clear
+    @validate_seen.clear
+    begin
+      validate_tree(root, @validate_active, @validate_seen)
+    ensure
+      @validate_active.clear
+      @validate_seen.clear
+    end
   end
 
   private def validate_tree(entity, active, seen)
